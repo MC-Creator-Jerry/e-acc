@@ -1,0 +1,49 @@
+﻿#requires -Version 5.1
+$ErrorActionPreference = 'Stop'
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-core.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1')
+
+function Assert-True {
+    param([bool]$Condition, [string]$Message)
+    if (-not $Condition) { throw ("FAIL: " + $Message) }
+    Write-Host ("PASS: " + $Message)
+}
+
+Assert-True ((@(EA-GetTunnels)).Count -ge 1) '隧道配置读取'
+Assert-True ((@(EA-GetSites)).Count -ge 13) '站点清单读取（含鹰角全站）'
+$cfg = EA-GetNetworkCfg
+$public = @($cfg.targets | Where-Object { $_.public -eq $true })
+Assert-True ($public.Count -eq 11) '鹰角 11 个公开诊断目标已加载'
+Assert-True ((@($cfg.targets | Where-Object { $_.host -eq 'ak.hypergryph.com' })).Count -eq 1) '明日方舟国服域名在清单'
+
+$head = EA-PreconnectHead -SiteName '明日方舟国服'
+Assert-True ($head -match 'ak.hypergryph.com') '鹰角站点预连接片段生成'
+$headers = EA-CacheHeaders -SiteName '森空岛(网页版)'
+Assert-True ($headers -match 'immutable') '缓存头片段生成'
+$report = EA-SiteReport -SiteName '鹰角官网'
+Assert-True ($report -match '懒加载') '加速报告汇总'
+
+# 公开只读诊断应放行（不碰对方服务器）
+$threw = $false
+try { $null = EA-TestLatency -Target 'ak.hypergryph.com' -Count 1 } catch { $threw = $true }
+Assert-True (-not $threw) '公开站点只读延迟诊断放行'
+
+# 完全不在清单的域名应拒绝
+$threw2 = $false
+try { EA-TestLatency -Target 'not-in-list.invalid' -Count 1 } catch { $threw2 = $true }
+Assert-True $threw2 '清单外域名被拒绝（合规红线）'
+
+# 隧道连接仍需授权
+$threw3 = $false
+try { EA-StartTunnel -Name '示例内网' } catch { $threw3 = $true }
+Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
+
+# 更新模块
+$vf = EA-GetVersionFile
+Assert-True ($vf.version -eq '1.0.0') '版本文件读取'
+Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
+Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
+Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
+Assert-True (EA-CompareVersion -A 'v1.2.0' -B '1.1.9') 'v前缀版本号比较'
+
+Write-Host 'ALL TESTS PASSED' 
