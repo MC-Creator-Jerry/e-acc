@@ -10,7 +10,13 @@ Add-Type -AssemblyName System.Drawing
 $script:singletonCreated = $false
 $script:singletonMutex = New-Object System.Threading.Mutex($true, 'e-acc-single-instance', [ref]$script:singletonCreated)
 if (-not $script:singletonCreated) {
-    try { $wsSingleton = New-Object -ComObject WScript.Shell; [void]$wsSingleton.AppActivate('e-acc') } catch { }
+    # 已有实例：发命名事件唤醒它（哪怕它收进了托盘），再兜底 AppActivate
+    try {
+        $ev = [System.Threading.EventWaitHandle]::OpenExisting('e-acc-show-window')
+        [void]$ev.Set()
+    } catch {
+        try { $wsSingleton = New-Object -ComObject WScript.Shell; [void]$wsSingleton.AppActivate('e-acc') } catch { }
+    }
     exit 0
 }
 
@@ -212,6 +218,58 @@ $iconPath = Join-Path $PSScriptRoot 'e-acc.ico'
 if (Test-Path -LiteralPath $iconPath) {
     try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch { }
 }
+
+# ===== 系统托盘固定图标：关窗口不退出，双击/右键随时唤起 =====
+$script:exitRequested = $false
+$trayIcon = New-Object System.Windows.Forms.NotifyIcon
+if (Test-Path -LiteralPath $iconPath) {
+    try { $trayIcon.Icon = New-Object System.Drawing.Icon($iconPath) } catch { }
+}
+$trayIcon.Text = 'e-acc 授权网络工具箱（双击打开）'
+$trayIcon.Visible = $true
+
+$trayMenu = New-Object System.Windows.Forms.ContextMenuStrip
+$trayOpen = $trayMenu.Items.Add('打开主界面')
+$trayAccel = $trayMenu.Items.Add('一键开启加速')
+[void]$trayMenu.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+$trayQuit = $trayMenu.Items.Add('退出 e-acc')
+$trayIcon.ContextMenuStrip = $trayMenu
+
+function Show-MainWindow {
+    $form.Show()
+    $form.WindowState = [System.Windows.Forms.FormWindowState]::Normal
+    $form.Activate()
+}
+
+$trayOpen.Add_Click({ Show-MainWindow })
+$trayAccel.Add_Click({ Show-MainWindow; Invoke-AccelToggle })
+$trayQuit.Add_Click({
+    $script:exitRequested = $true
+    $trayIcon.Visible = $false
+    $form.Close()
+})
+$trayIcon.Add_DoubleClick({ Show-MainWindow })
+
+# 点窗口 X：收进托盘而不是退出
+$form.Add_FormClosing({
+    param($s, $e)
+    if (-not $script:exitRequested) {
+        $e.Cancel = $true
+        $form.Hide()
+        try { $trayIcon.ShowBalloonTip(2000, 'e-acc', '已收进托盘，双击图标可重新打开', [System.Windows.Forms.ToolTipIcon]::Info) } catch { }
+    }
+})
+
+# 命名事件：重复启动快捷方式时唤起已隐藏的托盘窗口
+try {
+    $script:showEvent = New-Object System.Threading.EventWaitHandle($false, [System.Threading.EventResetMode]::AutoReset, 'e-acc-show-window')
+} catch { $script:showEvent = $null }
+$script:trayWatch = New-Object System.Windows.Forms.Timer
+$script:trayWatch.Interval = 400
+$script:trayWatch.Add_Tick({
+    if ($script:showEvent -and $script:showEvent.WaitOne(0)) { Show-MainWindow }
+})
+$script:trayWatch.Start()
 
 # 顶部标题栏
 $header = New-Object System.Windows.Forms.Panel
@@ -585,6 +643,7 @@ function Invoke-AccelToggle {
     }
     $btnAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '开启加速' })
     $btnQuickAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '一键开启加速' })
+    try { $trayAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '一键开启加速' }) } catch { }
 }
 $btnAccel.Add_Click({ Invoke-AccelToggle })
 $btnQuickAccel.Add_Click({ Invoke-AccelToggle })
