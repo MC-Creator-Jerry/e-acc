@@ -6,6 +6,14 @@ Add-Type -AssemblyName System.Drawing
 . (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-appscan.ps1')
 
+# ===== 单实例：任务栏只保留一个 e-acc 图标 =====
+$script:singletonCreated = $false
+$script:singletonMutex = New-Object System.Threading.Mutex($true, 'e-acc-single-instance', [ref]$script:singletonCreated)
+if (-not $script:singletonCreated) {
+    try { $wsSingleton = New-Object -ComObject WScript.Shell; [void]$wsSingleton.AppActivate('e-acc') } catch { }
+    exit 0
+}
+
 # ===== 配色 =====
 $UI_BG      = [System.Drawing.Color]::FromArgb(245,247,250)
 $UI_CARD    = [System.Drawing.Color]::FromArgb(255,255,255)
@@ -95,6 +103,55 @@ function Show-UpdateDialog {
     }
 }
 
+
+function Show-SettingsDialog {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = 'e-acc 设置'
+    $dlg.Size = New-Object System.Drawing.Size(430, 240)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.FormBorderStyle = 'FixedDialog'
+    $dlg.MaximizeBox = $false
+    $dlg.MinimizeBox = $false
+    $dlg.BackColor = $UI_BG
+    $dlg.Font = $FONT_UI
+
+    $st = EA-GetSettings
+    $chkAccel = New-Object System.Windows.Forms.CheckBox
+    $chkAccel.Text = '打开 e-acc 时自动开启加速'
+    $chkAccel.Location = New-Object System.Drawing.Point(24, 22)
+    $chkAccel.Size = New-Object System.Drawing.Size(370, 24)
+    $chkAccel.Checked = [bool]$st.autoAccelerateOnLaunch
+    $chkStartup = New-Object System.Windows.Forms.CheckBox
+    $chkStartup.Text = '开机自动启动 e-acc（无终端窗口）'
+    $chkStartup.Location = New-Object System.Drawing.Point(24, 58)
+    $chkStartup.Size = New-Object System.Drawing.Size(370, 24)
+    $chkStartup.Checked = EA-IsRunAtStartup
+    $tip = New-Object System.Windows.Forms.Label
+    $tip.Text = '自动开启加速只会连接已授权隧道并做本机调优，不代理、不绕网。'
+    $tip.Location = New-Object System.Drawing.Point(24, 96)
+    $tip.Size = New-Object System.Drawing.Size(370, 34)
+    $tip.ForeColor = $UI_SUB
+    $btnOk = New-Object System.Windows.Forms.Button
+    $btnOk.Text = '保存'
+    $btnOk.Location = New-Object System.Drawing.Point(160, 150)
+    $btnOk.Size = New-Object System.Drawing.Size(100, 30)
+    $btnOk.DialogResult = 'OK'
+    $btnCancel = New-Object System.Windows.Forms.Button
+    $btnCancel.Text = '取消'
+    $btnCancel.Location = New-Object System.Drawing.Point(280, 150)
+    $btnCancel.Size = New-Object System.Drawing.Size(100, 30)
+    $btnCancel.DialogResult = 'Cancel'
+    $dlg.Controls.AddRange(@($chkAccel, $chkStartup, $tip, $btnOk, $btnCancel))
+    $dlg.AcceptButton = $btnOk
+    $dlg.CancelButton = $btnCancel
+    if ($dlg.ShowDialog($form) -ne 'OK') { return }
+    try {
+        [void](EA-SaveSettings -AutoAccelerateOnLaunch ([bool]$chkAccel.Checked) -RunAtStartup ([bool]$chkStartup.Checked))
+        $msg = EA-SetRunAtStartup -Enable ([bool]$chkStartup.Checked)
+        Append-Text $script:outLink ('[设置] 已保存；' + $msg) $UI_GREEN
+    } catch { Show-Error $script:outLink $_ }
+}
+
 function Start-AutoCheck {
     # background runspace: never block the form; failures are silent
     $ver = EA-GetVersionFile
@@ -150,6 +207,11 @@ $form.StartPosition = 'CenterScreen'
 $form.MinimumSize = New-Object System.Drawing.Size(860, 600)
 $form.BackColor = $UI_BG
 $form.Font = $FONT_UI
+$form.ShowInTaskbar = $true
+$iconPath = Join-Path $PSScriptRoot 'e-acc.ico'
+if (Test-Path -LiteralPath $iconPath) {
+    try { $form.Icon = New-Object System.Drawing.Icon($iconPath) } catch { }
+}
 
 # 顶部标题栏
 $header = New-Object System.Windows.Forms.Panel
@@ -169,15 +231,15 @@ $subtitle.Text = '授权网络工具箱  ·  本地运行'
 $subtitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
 $subtitle.Location = New-Object System.Drawing.Point(22, 40)
-$subtitle.Size = New-Object System.Drawing.Size(560, 20)
+$subtitle.Size = New-Object System.Drawing.Size(330, 20)
 $header.Controls.Add($subtitle)
 $badge = New-Object System.Windows.Forms.Label
 $badge.Text = '只读诊断 · 不代理'
 $badge.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $badge.ForeColor = [System.Drawing.Color]::FromArgb(167,243,208)
 $badge.BackColor = [System.Drawing.Color]::FromArgb(30,58,50)
-$badge.Location = New-Object System.Drawing.Point(795, 22)
-$badge.Size = New-Object System.Drawing.Size(150, 24)
+$badge.Location = New-Object System.Drawing.Point(820, 22)
+$badge.Size = New-Object System.Drawing.Size(140, 24)
 $badge.Anchor = 'Top,Right'
 $badge.TextAlign = 'MiddleCenter'
 $header.Controls.Add($badge)
@@ -187,15 +249,15 @@ $verLabel = New-Object System.Windows.Forms.Label
 $verLabel.Text = 'v' + $ver.version
 $verLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $verLabel.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
-$verLabel.Location = New-Object System.Drawing.Point(625, 24)
-$verLabel.Size = New-Object System.Drawing.Size(55, 20)
+$verLabel.Location = New-Object System.Drawing.Point(665, 24)
+$verLabel.Size = New-Object System.Drawing.Size(45, 20)
 $verLabel.Anchor = 'Top,Right'
 $verLabel.TextAlign = 'MiddleRight'
 $header.Controls.Add($verLabel)
 $btnUpdate = New-Object System.Windows.Forms.Button
 $btnUpdate.Text = '检查更新'
-$btnUpdate.Location = New-Object System.Drawing.Point(685, 18)
-$btnUpdate.Size = New-Object System.Drawing.Size(100, 30)
+$btnUpdate.Location = New-Object System.Drawing.Point(720, 18)
+$btnUpdate.Size = New-Object System.Drawing.Size(90, 30)
 $btnUpdate.Anchor = 'Top,Right'
 $btnUpdate.FlatStyle = 'Flat'
 $btnUpdate.Font = $FONT_UI
@@ -205,6 +267,33 @@ $btnUpdate.ForeColor = [System.Drawing.Color]::White
 $btnUpdate.FlatAppearance.BorderSize = 0
 $btnUpdate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75,85,105)
 $header.Controls.Add($btnUpdate)
+
+$btnQuickAccel = New-Object System.Windows.Forms.Button
+$btnQuickAccel.Text = '一键开启加速'
+$btnQuickAccel.Location = New-Object System.Drawing.Point(480, 18)
+$btnQuickAccel.Size = New-Object System.Drawing.Size(110, 30)
+$btnQuickAccel.Anchor = 'Top,Right'
+$btnQuickAccel.FlatStyle = 'Flat'
+$btnQuickAccel.BackColor = $UI_PRIMARY
+$btnQuickAccel.ForeColor = [System.Drawing.Color]::White
+$btnQuickAccel.FlatAppearance.BorderSize = 0
+$btnQuickAccel.FlatAppearance.MouseOverBackColor = $UI_PRIM_HV
+$btnQuickAccel.Font = $FONT_UI
+$btnQuickAccel.Cursor = 'Hand'
+$header.Controls.Add($btnQuickAccel)
+$btnSettings = New-Object System.Windows.Forms.Button
+$btnSettings.Text = '设置'
+$btnSettings.Location = New-Object System.Drawing.Point(595, 18)
+$btnSettings.Size = New-Object System.Drawing.Size(60, 30)
+$btnSettings.Anchor = 'Top,Right'
+$btnSettings.FlatStyle = 'Flat'
+$btnSettings.BackColor = [System.Drawing.Color]::FromArgb(55,65,81)
+$btnSettings.ForeColor = [System.Drawing.Color]::White
+$btnSettings.FlatAppearance.BorderSize = 0
+$btnSettings.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75,85,105)
+$btnSettings.Font = $FONT_UI
+$btnSettings.Cursor = 'Hand'
+$header.Controls.Add($btnSettings)
 
 
 $tabs = New-Object System.Windows.Forms.TabControl
@@ -483,22 +572,22 @@ $btnApply.Add_Click({
 })
 
 $script:accOn = $false
-$btnAccel.Add_Click({
+function Invoke-AccelToggle {
     if ($script:accOn) {
-        try {
-            Append-Text $script:outLink (EA-StopAcceleration) $UI_WARN
-            $script:accOn = $false
-            $btnAccel.Text = '开启加速'
-        } catch { Show-Error $script:outLink $_ }
+        try { Append-Text $script:outLink (EA-StopAcceleration) $UI_WARN }
+        catch { Show-Error $script:outLink $_; return }
+        $script:accOn = $false
     } else {
         Append-Text $script:outLink '正在开启加速（本机调优 + 已授权隧道）...' $UI_WARN
-        try {
-            Append-Text $script:outLink (EA-StartAcceleration) $UI_GREEN
-            $script:accOn = $true
-            $btnAccel.Text = '关闭加速'
-        } catch { Show-Error $script:outLink $_ }
+        try { Append-Text $script:outLink (EA-StartAcceleration) $UI_GREEN }
+        catch { Show-Error $script:outLink $_; return }
+        $script:accOn = $true
     }
-})
+    $btnAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '开启加速' })
+    $btnQuickAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '一键开启加速' })
+}
+$btnAccel.Add_Click({ Invoke-AccelToggle })
+$btnQuickAccel.Add_Click({ Invoke-AccelToggle })
 
 
 $btnWall.Add_Click({
@@ -590,6 +679,24 @@ foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null 
 if ($script:cmbSites.Items.Count -gt 0) { $script:cmbSites.SelectedIndex = 0 }
 
 $btnUpdate.Add_Click({ [void](Show-UpdateDialog) })
-$form.Add_Shown({ $form.Activate(); $tabs.SelectedIndex = 1; Start-AutoCheck })
+$btnSettings.Add_Click({ Show-SettingsDialog })
+$form.Add_Shown({
+    $form.Activate()
+    $tabs.SelectedIndex = 1
+    Start-AutoCheck
+    try {
+        $st = EA-GetSettings
+        if ($st.autoAccelerateOnLaunch) {
+            $script:autoAccelTimer = New-Object System.Windows.Forms.Timer
+            $script:autoAccelTimer.Interval = 700
+            $script:autoAccelTimer.add_Tick({
+                $script:autoAccelTimer.Stop()
+                if (-not $script:accOn) { Invoke-AccelToggle }
+                $script:autoAccelTimer.Dispose()
+            })
+            $script:autoAccelTimer.Start()
+        }
+    } catch { }
+})
 
 [System.Windows.Forms.Application]::Run($form)
