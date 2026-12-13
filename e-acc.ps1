@@ -79,13 +79,49 @@ function Show-UpdateDialog {
 }
 
 function Start-AutoCheck {
+    # background runspace: never block the form; failures are silent
     $ver = EA-GetVersionFile
     if (-not $ver.checkOnStart) { return }
     try {
-        $info = EA-CheckForUpdate
-        if ($info.HasUpdate) {
-            $statusLabel.Text = '  发现新版本 v' + $info.Latest + '  ·  点右上角[检查更新]升级'
+        $sb = {
+            param($Repo)
+            try {
+                [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+                try { [Net.ServicePointManager]::CheckCertificateRevocationList = $false } catch { }
+                $h = @{ 'User-Agent'='e-acc-updater'; 'Accept'='application/vnd.github+json' }
+                $rel = Invoke-RestMethod -Uri ('https://api.github.com/repos/' + $Repo + '/releases/latest') -Headers $h -TimeoutSec 8
+                return ([string]$rel.tag_name -replace '^v','')
+            } catch { return '' }
         }
+        $rs = [runspacefactory]::CreateRunspace()
+        $rs.Open()
+        $ps = [powershell]::Create()
+        $ps.Runspace = $rs
+        [void]$ps.AddScript($sb).AddArgument([string]$ver.repo)
+        $handle = $ps.BeginInvoke()
+        $script:_acPs = $ps
+        $script:_acRs = $rs
+        $script:_acHandle = $handle
+        $timer = New-Object System.Windows.Forms.Timer
+        $timer.Interval = 400
+        $script:_acTimer = $timer
+        $timer.add_Tick({
+            if ($script:_acHandle.IsCompleted) {
+                $script:_acTimer.Stop()
+                try {
+                    $latest = ''
+                    $res = $script:_acPs.EndInvoke($script:_acHandle)
+                    if ($res -and $res.Count -gt 0) { $latest = [string]$res[0] }
+                    if ($latest -and (EA-CompareVersion -A $latest -B ([string](EA-GetVersionFile).version))) {
+                        $statusLabel.Text = '  发现新版本 v' + $latest + '  ·  点右上角[检查更新]升级'
+                    }
+                } catch { }
+                $script:_acPs.Dispose()
+                $script:_acRs.Dispose()
+                $script:_acTimer.Dispose()
+            }
+        })
+        $timer.Start()
     } catch { }
 }
 
