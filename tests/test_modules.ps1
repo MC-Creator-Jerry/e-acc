@@ -14,7 +14,8 @@ Assert-True ((@(EA-GetTunnels)).Count -ge 1) '隧道配置读取'
 Assert-True ((@(EA-GetSites)).Count -ge 13) '站点清单读取（含鹰角全站）'
 $cfg = EA-GetNetworkCfg
 $public = @($cfg.targets | Where-Object { $_.public -eq $true })
-Assert-True ($public.Count -eq 11) '鹰角 11 个公开诊断目标已加载'
+$eagle = @($public | Where-Object { $_.group -eq '鹰角网络' })
+Assert-True ($eagle.Count -eq 11 -and $public.Count -ge 11) '鹰角 11 个公开诊断目标已加载（另含已安装软件域名）'
 Assert-True ((@($cfg.targets | Where-Object { $_.host -eq 'ak.hypergryph.com' })).Count -eq 1) '明日方舟国服域名在清单'
 
 $head = EA-PreconnectHead -SiteName '明日方舟国服'
@@ -41,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.0.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.1.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -56,4 +57,17 @@ $matched = @(EA-MatchAppDomains -Apps @([pscustomobject]@{Name='Steam';Publisher
 Assert-True ($matched.Count -ge 1) 'Steam 域名匹配'
 Assert-True (($matched[0].Domains -contains 'store.steampowered.com')) 'Steam 官方域名正确'
 
-Write-Host 'ALL TESTS PASSED' 
+# 1.1.0 新增：netsh 编码修正、一键加速合规边界、品牌资源
+$tcp = EA-TcpAdvice
+Assert-True ($tcp -match 'TCP') 'netsh 输出可读（编码修正）'
+$acc = EA-StartAcceleration
+Assert-True ($acc -match '开启加速') '一键开启加速可运行'
+Assert-True ($acc -match '不代理') '一键加速守住不代理红线'
+$ast = EA-StopAcceleration
+Assert-True ($ast -match '关闭加速') '一键关闭加速可运行'
+Assert-True ((Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\幻鹰重构.jpg'))) '幻鹰重构 logo 存在'
+Assert-True ((Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\锋刃奇点.jpg'))) '锋刃奇点 logo 存在'
+$upd = Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1'
+Assert-True ((Get-Content -LiteralPath $upd -Raw) -match 'assets/幻鹰重构.jpg') '更新白名单含品牌资源'
+
+Write-Host 'ALL TESTS PASSED'  
