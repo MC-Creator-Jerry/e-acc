@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.1.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.1.1') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -69,5 +69,11 @@ Assert-True ((Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoo
 Assert-True ((Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'assets\锋刃奇点.jpg'))) '锋刃奇点 logo 存在'
 $upd = Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1'
 Assert-True ((Get-Content -LiteralPath $upd -Raw) -match 'assets/幻鹰重构.jpg') '更新白名单含品牌资源'
+
+# v1.1.1 新增：只读网络限制检测
+$wall = EA-DetectNetworkWall
+Assert-True ($wall -match '网络限制检测') '网络限制检测可运行'
+Assert-True ($wall -match '不绕过') '网络限制检测守住不绕过红线'
+Assert-True ($wall -match '判定') '网络限制检测给出结论'
 
 Write-Host 'ALL TESTS PASSED'  
