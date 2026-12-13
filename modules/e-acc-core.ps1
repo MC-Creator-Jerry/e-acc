@@ -16,7 +16,7 @@ function EA-WriteAudit {
     param([string]$Action, [string]$Detail = '')
     $dir = Split-Path -Parent $EA_LOG_PATH
     if (-not (Test-Path $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    $line = '{0}`t{1}`t{2}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Action, $Detail
+    $line = ("{0}`t{1}`t{2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Action, $Detail)
     Add-Content -LiteralPath $EA_LOG_PATH -Value $line -Encoding UTF8
 }
 
@@ -213,7 +213,7 @@ function EA-DiagnoseAll {
             }
         }
     }
-    $lines = @("=== e-acc 全站链路诊断（ICMP 只读，不碰对方服务器） ===")
+    $lines = @("=== e-acc 全站链路诊断（ICMP/TCP 只读，不碰对方服务器） ===")
     foreach ($r in ($rows | Sort-Object Avg)) {
         if ($r.Avg -lt 0) { $lines += ("{0,-18} {1,-38} 无响应 [{2}]" -f $r.Name, $r.Host, $r.Mode) }
         else { $lines += ("{0,-18} {1,-38} 平均 {2} ms ({3}) [{4}]" -f $r.Name, $r.Host, $r.Avg, $(if($r.Mode -eq 'ICMP'){"$($r.Ok)/$Count 通"}else{"连通"}), $r.Mode) }
@@ -247,9 +247,55 @@ function EA-TestMtu {
     return 'MTU 探测失败：目标禁止 ICMP 或链路异常'
 }
 
+
+function EA-RunNetshCapture {
+    # netsh 在中文 Windows 输出 OEM(936) 字节，PowerShell 控制台若被改成 UTF-8 会乱码。
+    # 直接读原始字节，按 936/UTF-8/ASCII 三种解码打分取最优，彻底消除中文乱码。
+    param([string[]]$NetshArgs)
+    $psi = New-Object System.Diagnostics.ProcessStartInfo
+    $psi.FileName = 'netsh.exe'
+    $psi.Arguments = ($NetshArgs -join ' ')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.CreateNoWindow = $true
+    $p = New-Object System.Diagnostics.Process
+    $p.StartInfo = $psi
+    try {
+        [void]$p.Start()
+        $buf = New-Object byte[] 4096
+        $outMs = New-Object System.IO.MemoryStream
+        while (($n = $p.StandardOutput.BaseStream.Read($buf, 0, $buf.Length)) -gt 0) { $outMs.Write($buf, 0, $n) }
+        $errMs = New-Object System.IO.MemoryStream
+        while (($n = $p.StandardError.BaseStream.Read($buf, 0, $buf.Length)) -gt 0) { $errMs.Write($buf, 0, $n) }
+        $p.WaitForExit()
+        $bytes = $outMs.ToArray()
+        if ($bytes.Length -eq 0) { $bytes = $errMs.ToArray() }
+        if ($bytes.Length -eq 0) { return '' }
+        # 严格 UTF-8 校验：能完整解码就优先 UTF-8，避免把 UTF-8 中文字节按 936 解成“鏌ヨ”这类乱码。
+        $strictUtf8 = New-Object System.Text.UTF8Encoding($false, $true)
+        $utf8Ok = $false
+        try { $null = $strictUtf8.GetString($bytes); $utf8Ok = $true } catch { }
+        $best = ''; $bestScore = -999999
+        foreach ($enc in @($strictUtf8, [System.Text.Encoding]::GetEncoding(936), [System.Text.Encoding]::ASCII)) {
+            $s = $enc.GetString($bytes)
+            $score = ([regex]::Matches($s, '[\u4e00-\u9fff]')).Count * 3
+            $score += ([regex]::Matches($s, '[A-Za-z]{2,}')).Count * 2
+            $score -= ([regex]::Matches($s, '\uFFFD')).Count * 8
+            if ($utf8Ok -and $enc -eq $strictUtf8) { $score += 10000 }
+            if ($score -gt $bestScore) { $bestScore = $score; $best = $s }
+        }
+        return $best.Trim()
+    } catch {
+        return ((& netsh @NetshArgs 2>&1 | Out-String).Trim())
+    } finally {
+        if ($p) { try { $p.Dispose() } catch { } }
+    }
+}
+
 function EA-TcpAdvice {
-    $out = (& netsh interface tcp show global 2>&1 | Out-String)
-    return ("当前 TCP 全局设置：`n{0}`n如需应用，点击「应用 TCP 调优」（需管理员，写审计）。" -f $out.Trim())
+    $out = EA-RunNetshCapture -NetshArgs @('interface','tcp','show','global')
+    return ("当前 TCP 全局设置：`n{0}`n如需应用，点击「应用 TCP 调优」（需管理员，写审计）。" -f $out)
 }
 
 function EA-ApplyTcp {
@@ -258,10 +304,55 @@ function EA-ApplyTcp {
     $cfg = EA-GetNetworkCfg
     $auto = if ($cfg.tcpTuning -and $cfg.tcpTuning.autotuning) { [string]$cfg.tcpTuning.autotuning } else { 'normal' }
     $ecn = if ($cfg.tcpTuning -and $cfg.tcpTuning.ecn) { [string]$cfg.tcpTuning.ecn } else { 'enabled' }
-    $a = & netsh interface tcp set global autotuninglevel=$auto 2>&1 | Out-String
-    $b = & netsh interface tcp set global ecncapability=$ecn 2>&1 | Out-String
+    $a = EA-RunNetshCapture -NetshArgs @('interface','tcp','set','global',('autotuninglevel=' + $auto))
+    $b = EA-RunNetshCapture -NetshArgs @('interface','tcp','set','global',('ecncapability=' + $ecn))
     EA-WriteAudit -Action 'APPLY_TCP_TUNING' -Detail ("autotuning=$auto; ecn=$ecn")
-    return ("已应用 TCP 调优。`n{0}`n{1}" -f $a.Trim(), $b.Trim())
+    return ("已应用 TCP 调优。`n{0}`n{1}" -f $a, $b)
+}
+
+
+# ---------- 一键开启加速（合规边界：本机调优 + 已授权隧道，不代理、不绕网） ----------
+function EA-FlushDnsCache {
+    try { $null = (& ipconfig /flushdns 2>&1); return '已刷新本机 DNS 解析缓存。' }
+    catch { return ("[提示] DNS 缓存刷新失败: " + $_.Exception.Message) }
+}
+
+function EA-StartAcceleration {
+    $lines = @('=== 开启加速（本机调优 + 已授权隧道） ===', '边界：不代理、不绕网；仅改本机 TCP 参数并连接你已授权的内网。')
+    try { $lines += ''; $lines += (EA-ApplyTcp) }
+    catch { $lines += "[提示] TCP 调优未应用: $($_.Exception.Message)（以管理员身份运行可开启）" }
+    $lines += (EA-FlushDnsCache)
+    $ts = @(EA-GetTunnels | Where-Object { $_.authorized -eq $true })
+    if ($ts.Count -eq 0) {
+        $lines += '已授权隧道 0 条，跳过内网连接。'
+    } else {
+        foreach ($t in $ts) {
+            $tn = [string]$t.name
+            try { $lines += (EA-StartTunnel -Name $tn) }
+            catch { $lines += "[提示] $tn 连接失败: $($_.Exception.Message)" }
+        }
+    }
+    EA-WriteAudit -Action 'START_ACCELERATION' -Detail ("tcpTuning=yes; tunnels=$($ts.Count)")
+    $lines += '加速已开启。点「关闭加速」可断开本次连接的隧道。'
+    return ($lines -join "`n")
+}
+
+function EA-StopAcceleration {
+    $lines = @('=== 关闭加速 ===')
+    $ts = @(EA-GetTunnels | Where-Object { $_.authorized -eq $true })
+    if ($ts.Count -eq 0) {
+        $lines += '已授权隧道 0 条，无需断开。'
+    } else {
+        foreach ($t in $ts) {
+            $tn = [string]$t.name
+            try { $lines += (EA-StopTunnel -Name $tn) }
+            catch { $lines += "[提示] $tn 断开失败: $($_.Exception.Message)" }
+        }
+    }
+    $lines += (EA-FlushDnsCache)
+    $lines += '本机 TCP 调优参数保留；如需恢复默认，以管理员运行: netsh interface tcp set global autotuninglevel=normal'
+    EA-WriteAudit -Action 'STOP_ACCELERATION' -Detail ("tunnels=$($ts.Count)")
+    return ($lines -join "`n")
 }
 
 # ---------- 网站加速配置生成 ----------
