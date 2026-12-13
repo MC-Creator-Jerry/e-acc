@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.2.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.3.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -85,5 +85,12 @@ Assert-True ($null -ne $st.autoAccelerateOnLaunch) '设置读取：打开自动�
 Assert-True ($null -ne $st.runAtStartup) '设置读取：开机自启'
 Assert-True ((EA-IsRunAtStartup) -is [bool]) '开机自启状态可读取（不修改）'
 Assert-True ((EA-GetStartupCommand) -match 'e-acc\.vbs') '开机自启命令走无终端启动器'
+
+# v1.3.0 新增：托盘固定图标资源
+Assert-True (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\e-acc.ico')) '托盘/窗口图标资源存在'
+$mainSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\e-acc.ps1') -Raw -Encoding UTF8
+Assert-True ($mainSrc -match 'NotifyIcon') '主程序含托盘图标 NotifyIcon'
+Assert-True ($mainSrc -match 'e-acc-show-window') '主程序含单实例托盘唤醒事件'
+Assert-True ($mainSrc -match 'FormClosing') '主程序含关窗口收进托盘处理'
 
 Write-Host 'ALL TESTS PASSED'   
