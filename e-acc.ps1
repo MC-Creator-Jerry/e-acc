@@ -152,15 +152,16 @@ $subtitle.Text = '授权网络工具箱  ·  鹰角全站链路诊断  ·  本�
 $subtitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
 $subtitle.Location = New-Object System.Drawing.Point(22, 40)
-$subtitle.Size = New-Object System.Drawing.Size(700, 20)
+$subtitle.Size = New-Object System.Drawing.Size(560, 20)
 $header.Controls.Add($subtitle)
 $badge = New-Object System.Windows.Forms.Label
 $badge.Text = '只读诊断 · 不代理'
 $badge.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $badge.ForeColor = [System.Drawing.Color]::FromArgb(167,243,208)
 $badge.BackColor = [System.Drawing.Color]::FromArgb(30,58,50)
-$badge.Location = New-Object System.Drawing.Point(800, 22)
-$badge.Size = New-Object System.Drawing.Size(160, 24)
+$badge.Location = New-Object System.Drawing.Point(795, 22)
+$badge.Size = New-Object System.Drawing.Size(150, 24)
+$badge.Anchor = 'Top,Right'
 $badge.TextAlign = 'MiddleCenter'
 $header.Controls.Add($badge)
 
@@ -169,14 +170,16 @@ $verLabel = New-Object System.Windows.Forms.Label
 $verLabel.Text = 'v' + $ver.version
 $verLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $verLabel.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
-$verLabel.Location = New-Object System.Drawing.Point(700, 24)
-$verLabel.Size = New-Object System.Drawing.Size(70, 20)
+$verLabel.Location = New-Object System.Drawing.Point(625, 24)
+$verLabel.Size = New-Object System.Drawing.Size(55, 20)
+$verLabel.Anchor = 'Top,Right'
 $verLabel.TextAlign = 'MiddleRight'
 $header.Controls.Add($verLabel)
 $btnUpdate = New-Object System.Windows.Forms.Button
 $btnUpdate.Text = '检查更新'
-$btnUpdate.Location = New-Object System.Drawing.Point(770, 18)
-$btnUpdate.Size = New-Object System.Drawing.Size(108, 30)
+$btnUpdate.Location = New-Object System.Drawing.Point(685, 18)
+$btnUpdate.Size = New-Object System.Drawing.Size(100, 30)
+$btnUpdate.Anchor = 'Top,Right'
 $btnUpdate.FlatStyle = 'Flat'
 $btnUpdate.Font = $FONT_UI
 $btnUpdate.Cursor = 'Hand'
@@ -431,6 +434,7 @@ $statusLabel.ForeColor = $UI_SUB
 $statusLabel.Dock = 'Fill'
 $statusLabel.TextAlign = 'MiddleLeft'
 $status.Controls.Add($statusLabel)
+$tabs.BringToFront()
 
 Refresh-TunnelList
 foreach ($t in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($t.host) | Out-Null }
@@ -439,6 +443,6 @@ foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null 
 if ($script:cmbSites.Items.Count -gt 0) { $script:cmbSites.SelectedIndex = 0 }
 
 $btnUpdate.Add_Click({ [void](Show-UpdateDialog) })
-$form.Add_Shown({ $form.Activate(); Start-AutoCheck })
+$form.Add_Shown({ $form.Activate(); $tabs.SelectedIndex = 1; Start-AutoCheck })
 
 [System.Windows.Forms.Application]::Run($form)
