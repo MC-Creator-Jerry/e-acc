@@ -348,3 +348,33 @@ function EA-SiteReport {
         (EA-LazyJs)
     ) -join "`n"
 }
+
+function EA-AddDomainsToTargets {
+    param([string[]]$Domains)
+    $cfgPath = Join-Path (Split-Path -Parent $PSScriptRoot) 'config\network.json'
+    $cfg = EA-GetNetworkCfg
+    $targets = @($cfg.targets)
+    $existing = @($targets | ForEach-Object { [string]$_.host })
+    $added = 0
+    foreach ($d in @($Domains)) {
+        if (-not $d) { continue }
+        if ($existing -contains $d) { continue }
+        $targets += [pscustomobject]@{
+            name = [string]$d
+            host = [string]$d
+            port = 443
+            owned = $false
+            public = $true
+            group = '已安装软件'
+        }
+        $existing += $d
+        $added++
+    }
+    $cfg.targets = $targets
+    $json = $cfg | ConvertTo-Json -Depth 6
+    [System.IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    if (Get-Command EA-WriteAudit -ErrorAction SilentlyContinue) {
+        EA-WriteAudit -Action 'ADD_TARGETS' -Detail ("added=$added")
+    }
+    return ("已加入 {0} 个只读诊断目标到 config/network.json（public=true，owned 保持不变）。" -f $added)
+}
