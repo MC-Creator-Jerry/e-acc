@@ -2,5 +2,7 @@
   "version": "1.0.0",
   "repo": "MC-Creator-Jerry/e-acc",
   "releaseAsset": "e-acc.zip",
-  "checkOnStart": true
+  "checkOnStart": true,
+  "launcherDir": "E:/desktop_fast/awa",
+  "launcherName": "e-acc"
 }
