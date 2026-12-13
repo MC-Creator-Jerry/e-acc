@@ -4,6 +4,7 @@ Add-Type -AssemblyName System.Drawing
 
 . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
+. (Join-Path $PSScriptRoot 'modules\e-acc-appscan.ps1')
 
 # ===== 配色 =====
 $UI_BG      = [System.Drawing.Color]::FromArgb(245,247,250)
@@ -411,7 +412,7 @@ $btnApply.Add_Click({
 # ===== Tab 3: 网站加速 =====
 $tabSite = New-Tab '网站加速'
 $tabSite.Controls.Add((New-SectionTitle '网站性能加速配置' 20 16))
-$tabSite.Controls.Add((New-Label '只生成优化配置片段（preconnect/缓存头/懒加载），不代理任何网站。' 20 42 900))
+$tabSite.Controls.Add((New-Label '扫描本机已装软件的官方域名做只读诊断 + 生成优化配置。不代理、不绕墙。' 20 42 900))
 
 $cardSite = New-Card 20 72 920 90
 $tabSite.Controls.Add($cardSite)
@@ -422,8 +423,10 @@ $script:cmbSites.DropDownStyle = 'DropDownList'
 $script:cmbSites.Font = $FONT_UI
 $cardSite.Controls.Add($script:cmbSites)
 $btnGen = New-Button '生成加速配置' 390 26 150 $true
-$btnSave = New-Button '保存到文件' 550 26 140
-foreach ($b in @($btnGen,$btnSave)) { $cardSite.Controls.Add($b) }
+$btnSave = New-Button '保存到文件' 700 26 140
+$btnScan = New-Button '扫描已装软件' 390 26 150 $true
+$btnAddTargets = New-Button '加入诊断清单' 550 26 140
+foreach ($b in @($btnGen,$btnAddTargets,$btnSave,$btnScan)) { $cardSite.Controls.Add($b) }
 $script:outSite = New-OutputBox 20 176 920 432
 $tabSite.Controls.Add($script:outSite)
 $btnGen.Add_Click({
@@ -432,6 +435,25 @@ $btnGen.Add_Click({
     try {
         $script:lastSiteReport = EA-SiteReport -SiteName ([string]$s)
         Append-Text $script:outSite $script:lastSiteReport
+    } catch { Show-Error $script:outSite $_ }
+})
+$btnScan.Add_Click({
+    Append-Text $script:outSite '正在扫描已安装软件并诊断联网端点（只读，请稍候）...' $UI_WARN
+    try { $script:lastSiteReport = EA-DiagnoseInstalledApps; Append-Text $script:outSite $script:lastSiteReport }
+    catch { Show-Error $script:outSite $_ }
+})
+$btnAddTargets.Add_Click({
+    try {
+        $domains = @(EA-InstalledDomains)
+        if ($domains.Count -eq 0) { Append-Text $script:outSite '未识别到可加入的域名。' $UI_WARN; return }
+        $r = [System.Windows.Forms.MessageBox]::Show(('将 {0} 个域名加入 config/network.json 的只读诊断清单（public=true）？不影响隧道/代理设置。' -f $domains.Count), '加入诊断清单', 'YesNo', 'Question')
+        if ($r -ne 'Yes') { return }
+        $r2 = EA-AddDomainsToTargets -Domains $domains
+        Append-Text $script:outSite $r2 $UI_GREEN
+        # 刷新链路页下拉框
+        $script:cmbTargets.Items.Clear()
+        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
+        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
     } catch { Show-Error $script:outSite $_ }
 })
 $btnSave.Add_Click({
