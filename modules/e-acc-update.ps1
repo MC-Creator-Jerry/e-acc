@@ -57,6 +57,36 @@ function EA-DownloadUpdate {
     return $zip
 }
 
+function EA-EnsureShortcut {
+    # 每次更新后重建 awa 目录的启动快捷方式（真 .lnk，不用 bat）。
+    # COM 在用户本机可用；若被安全软件拦截则明确报错，不静默降级。
+    $root = Split-Path -Parent $PSScriptRoot
+    $vf = EA-GetVersionFile
+    $dir = if ($vf.launcherDir) { [string]$vf.launcherDir } else { 'E:\desktop_fast\awa' }
+    $name = if ($vf.launcherName) { [string]$vf.launcherName } else { 'e-acc' }
+    $script = Join-Path $root 'e-acc.ps1'
+    $psExe = Join-Path $PSHOME 'powershell.exe'
+    if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
+    if (-not (Test-Path -LiteralPath $script)) { throw '主程序缺失：e-acc.ps1' }
+    if (-not (Test-Path -LiteralPath $dir)) {
+        return ('跳过：快捷方式目录不存在 ' + $dir)
+    }
+    $lnk = Join-Path $dir ($name + '.lnk')
+    try {
+        $ws = New-Object -ComObject WScript.Shell
+        $sc = $ws.CreateShortcut($lnk)
+        $sc.TargetPath = $psExe
+        $sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"'
+        $sc.WorkingDirectory = $root
+        $sc.Description = 'e-acc 授权网络工具箱'
+        $sc.IconLocation = $psExe + ',0'
+        $sc.Save()
+        return ('快捷方式已重建：' + $lnk)
+    } catch {
+        return ('快捷方式重建失败（请手动创建 .lnk 指向 ' + $script + '）：' + $_.Exception.Message)
+    }
+}
+
 function EA-ApplyUpdate {
     param([string]$ZipPath)
     $root = Split-Path -Parent $PSScriptRoot
@@ -73,7 +103,7 @@ function EA-ApplyUpdate {
         if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'e-acc.ps1'))) { throw '更新包结构错误：找不到 e-acc.ps1' }
         $files = @(
             'e-acc.ps1', 'README.md', 'version.json', '启动e-acc.bat',
-            'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'tests\test_modules.ps1'
+            'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'modules\e-acc-appscan.ps1', 'tests\test_modules.ps1'
         )
         $bak = Join-Path $root ('logs\backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Path $bak -Force | Out-Null
@@ -96,7 +126,9 @@ function EA-ApplyUpdate {
         if (Get-Command EA-WriteAudit -ErrorAction SilentlyContinue) {
             EA-WriteAudit -Action 'UPDATE' -Detail ("applied $n files; backup=$bak")
         }
-        return ("已更新 {0} 个程序文件。`n备份目录：{1}`n你的 config/ 与 logs/ 未改动。`n请重启 e-acc 使更新生效。" -f $n, $bak)
+        $shortcutResult = ''
+        try { $shortcutResult = EA-EnsureShortcut } catch { $shortcutResult = ('快捷方式重建异常：' + $_.Exception.Message) }
+        return ("已更新 {0} 个程序文件。`n备份目录：{1}`n你的 config/ 与 logs/ 未改动。`n{2}`n请重启 e-acc 使更新生效。" -f $n, $bak, $shortcutResult)
     } finally {
         Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
     }
