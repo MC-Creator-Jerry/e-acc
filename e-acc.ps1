@@ -433,8 +433,9 @@ $btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
 $btnApply = New-Button '应用TCP调优' 560 60 140
 $btnLog = New-Button '诊断记录' 710 60 120
 $btnAccel = New-Button '开启加速' 390 104 140 $true
-$hintAccel = New-Label '一键：TCP 调优 + DNS 缓存刷新 + 连接已授权隧道（不代理、不绕网）' 545 108 380
-foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel)) { $cardLink.Controls.Add($b) }
+$btnWall = New-Button '网络限制检测' 540 104 140
+$hintAccel = New-Label '加速=本机调优+已授权隧道；检测=只读探测，不绕过限制' 690 108 250
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel,$btnWall)) { $cardLink.Controls.Add($b) }
 $cardLink.Controls.Add($hintAccel)
 $script:outLink = New-OutputBox $tabLink 20 236 920 380
 New-BrandFooter $tabLink | Out-Null
@@ -497,6 +498,13 @@ $btnAccel.Add_Click({
             $btnAccel.Text = '关闭加速'
         } catch { Show-Error $script:outLink $_ }
     }
+})
+
+
+$btnWall.Add_Click({
+    Append-Text $script:outLink '正在只读检测网络限制（DNS/TCP 443/网关/代理），请稍候...' $UI_WARN
+    try { Append-Text $script:outLink (EA-DetectNetworkWall) }
+    catch { Show-Error $script:outLink $_ }
 })
 
 
