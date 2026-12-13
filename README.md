@@ -85,6 +85,8 @@ e-acc/
 
 ## 发布（维护者）
 
+仓库地址 https://github.com/MC-Creator-Jerry/e-acc（公开）。本地 `_publish.py` 一键完成：push 全部文件 → 打 zip → 建 Release → 上传 `e-acc.zip`（用 git 本地凭据，绕过 TLS 吊销问题）。
+
 版本采用三段式 `v主.次.补丁`（如 v1.0.0）。发布流程：
 1. 改 `version.json` 的 `version`；
 2. 把全部项目文件打成 zip（含 `e-acc.ps1` 在根目录）；
