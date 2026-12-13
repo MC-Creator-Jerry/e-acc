@@ -62,7 +62,7 @@ e-acc/
 
 ## 用法
 
-双击 E://desktop_fast//awa//e-acc.lnk 启动（真 .lnk 快捷方式，不用 bat），或右键 e-acc.ps1 用终端运行。
+双击 E:/desktop_fast/awa/e-acc.lnk 启动（真 .lnk 快捷方式，无终端窗口），或右键 e-acc.ps1 用终端运行。
 
 三个标签页：
 
