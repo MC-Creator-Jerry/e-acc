@@ -19,6 +19,18 @@ $UI_WARN    = [System.Drawing.Color]::FromArgb(245,158,11)
 $FONT_UI    = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $FONT_MONO  = New-Object System.Drawing.Font('Consolas', 10)
 
+function Save-DiagLine {
+    param([string]$Text)
+    # 诊断输出自动落盘；失败静默，绝不影响 UI
+    try {
+        $dir = Join-Path $script:Root 'logs'
+        if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+        $log = Join-Path $dir 'diagnostics.log'
+        $line = '[{0}] {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Text
+        Add-Content -LiteralPath $log -Value $line -Encoding UTF8
+    } catch { }
+}
+
 function Append-Text {
     param([System.Windows.Forms.RichTextBox]$Box, [string]$Text, $Color = $null)
     if (-not $Box) { return }
@@ -29,6 +41,10 @@ function Append-Text {
     $Box.AppendText($Text + [Environment]::NewLine)
     $Box.SelectionColor = $prev
     $Box.ScrollToCaret()
+    # 链路诊断输出持久化：窗口关掉后仍可在 logs/diagnostics.log 查看
+    if ($script:outLink -and [object]::ReferenceEquals($Box, $script:outLink)) {
+        Save-DiagLine -Text $Text
+    }
 }
 function Show-Error {
     param([System.Windows.Forms.RichTextBox]$Box, $Err)
@@ -345,7 +361,8 @@ $btnMtu = New-Button '探测MTU' 720 16 100
 $btnAdvice = New-Button 'TCP建议' 830 16 78
 $btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
 $btnApply = New-Button '应用TCP调优' 560 60 140
-foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply)) { $cardLink.Controls.Add($b) }
+$btnLog = New-Button '诊断记录' 710 60 120
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog)) { $cardLink.Controls.Add($b) }
 $script:outLink = New-OutputBox 20 216 920 392
 $tabLink.Controls.Add($script:outLink)
 
@@ -370,6 +387,15 @@ $btnAll.Add_Click({
     Append-Text $script:outLink '正在诊断鹰角全站，请稍候...' $UI_WARN
     try { Append-Text $script:outLink (EA-DiagnoseAll -Count 3) }
     catch { Show-Error $script:outLink $_ }
+})
+$btnLog.Add_Click({
+    $log = Join-Path $script:Root 'logs\diagnostics.log'
+    if (-not (Test-Path -LiteralPath $log)) {
+        Append-Text $script:outLink '暂无诊断记录。先跑一次诊断或全站诊断。' $UI_WARN
+        return
+    }
+    try { Start-Process -FilePath 'notepad.exe' -ArgumentList ('"' + $log + '"') }
+    catch { Append-Text $script:outLink ("[错误] 打开记录失败: " + $_.Exception.Message) $UI_RED }
 })
 $btnDns.Add_Click({ try { Append-Text $script:outLink (EA-PreferredDns) } catch { Show-Error $script:outLink $_ } })
 $btnMtu.Add_Click({ try { Append-Text $script:outLink (EA-TestMtu) } catch { Show-Error $script:outLink $_ } })
