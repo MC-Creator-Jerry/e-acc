@@ -1,0 +1,121 @@
+{
+  "sites": [
+    {
+      "name": "小蓝页",
+      "url": "https://mc-creator-jerry-webpage.pages.dev",
+      "preconnect": [
+        "https://mc-creator-jerry-webpage.pages.dev"
+      ],
+      "cacheDays": 30,
+      "group": "自有站点"
+    },
+    {
+      "name": "联系站",
+      "url": "https://jerrycontact.pages.dev",
+      "preconnect": [
+        "https://jerrycontact.pages.dev"
+      ],
+      "cacheDays": 30,
+      "group": "自有站点"
+    },
+    {
+      "name": "鹰角官网",
+      "url": "https://www.hypergryph.com",
+      "preconnect": [
+        "https://www.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "明日方舟国服",
+      "url": "https://ak.hypergryph.com",
+      "preconnect": [
+        "https://ak.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "明日方舟终末地",
+      "url": "https://endfield.hypergryph.com",
+      "preconnect": [
+        "https://endfield.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "来自星尘",
+      "url": "https://exa.hypergryph.com",
+      "preconnect": [
+        "https://exa.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "泡姆泡姆",
+      "url": "https://popucom.hypergryph.com",
+      "preconnect": [
+        "https://popucom.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "森空岛(网页版)",
+      "url": "https://www.skland.com",
+      "preconnect": [
+        "https://www.skland.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "鹰角招聘",
+      "url": "https://career.hypergryph.com",
+      "preconnect": [
+        "https://career.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "鹰角客服中心",
+      "url": "https://customer-service.hypergryph.com",
+      "preconnect": [
+        "https://customer-service.hypergryph.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "Gryphline海外",
+      "url": "https://www.gryphline.com",
+      "preconnect": [
+        "https://www.gryphline.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "明日方舟台服/海外",
+      "url": "https://ak.gryphline.com",
+      "preconnect": [
+        "https://ak.gryphline.com"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    },
+    {
+      "name": "明日方舟国际服",
+      "url": "https://arknights.global",
+      "preconnect": [
+        "https://arknights.global"
+      ],
+      "cacheDays": 7,
+      "group": "鹰角网络"
+    }
+  ]
+}
