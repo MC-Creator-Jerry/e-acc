@@ -1,0 +1,10 @@
+{
+  "tunnels": [
+    {
+      "name": "示例内网",
+      "conf": "example.conf",
+      "authorized": false,
+      "note": "仅示例。导入你拥有或获授权的内网 .conf 后把 authorized 改为 true。"
+    }
+  ]
+}
