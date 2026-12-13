@@ -10,6 +10,7 @@ $EA_CONF_DIR = Join-Path $script:Root 'config\tunnels'
 $EA_LOG_PATH = Join-Path $script:Root 'logs\audit.log'
 $EA_NETWORK_CONFIG = Join-Path $script:Root 'config\network.json'
 $EA_SITE_CONFIG = Join-Path $script:Root 'config\sites.json'
+$EA_SETTINGS_CONFIG = Join-Path $script:Root 'config\settings.json'
 $script:WgPath = ''
 
 function EA-WriteAudit {
@@ -26,6 +27,56 @@ function EA-ReadJson {
     $raw = Get-Content -LiteralPath $Path -Raw -Encoding UTF8
     if ([string]::IsNullOrWhiteSpace($raw)) { return $Default }
     return ($raw | ConvertFrom-Json)
+}
+
+
+# ---------- 本地设置 / 开机自启 ----------
+function EA-GetSettings {
+    $def = [pscustomobject]@{ autoAccelerateOnLaunch = $false; runAtStartup = $false }
+    $o = EA-ReadJson -Path $EA_SETTINGS_CONFIG -Default $def
+    $auto = $false; $startup = $false
+    if ($o -and $null -ne $o.PSObject.Properties['autoAccelerateOnLaunch']) { $auto = [bool]$o.autoAccelerateOnLaunch }
+    if ($o -and $null -ne $o.PSObject.Properties['runAtStartup']) { $startup = [bool]$o.runAtStartup }
+    return [pscustomobject]@{ autoAccelerateOnLaunch = $auto; runAtStartup = $startup }
+}
+
+function EA-SaveSettings {
+    param([bool]$AutoAccelerateOnLaunch, [bool]$RunAtStartup)
+    $obj = [ordered]@{ autoAccelerateOnLaunch = $AutoAccelerateOnLaunch; runAtStartup = $RunAtStartup }
+    $json = $obj | ConvertTo-Json -Depth 3
+    [System.IO.File]::WriteAllText($EA_SETTINGS_CONFIG, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteAudit -Action 'SAVE_SETTINGS' -Detail ("autoAccelerateOnLaunch=$AutoAccelerateOnLaunch; runAtStartup=$RunAtStartup")
+    return '设置已保存。'
+}
+
+function EA-GetStartupCommand {
+    $vbs = Join-Path $script:Root 'e-acc.vbs'
+    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $wscript)) { $wscript = 'wscript.exe' }
+    return ('"' + $wscript + '" "' + $vbs + '"')
+}
+
+function EA-IsRunAtStartup {
+    try {
+        $p = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'e-acc' -ErrorAction SilentlyContinue
+        if ($p -and [string]$p.'e-acc' -match 'e-acc\.vbs') { return $true }
+    } catch { }
+    return $false
+}
+
+function EA-SetRunAtStartup {
+    param([bool]$Enable)
+    $path = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+    if ($Enable) {
+        if (-not (Test-Path -LiteralPath $path)) { New-Item -Path $path -Force | Out-Null }
+        New-ItemProperty -Path $path -Name 'e-acc' -Value (EA-GetStartupCommand) -PropertyType String -Force | Out-Null
+        $r = '已开启开机自启（无终端窗口）。'
+    } else {
+        Remove-ItemProperty -Path $path -Name 'e-acc' -ErrorAction SilentlyContinue
+        $r = '已关闭开机自启。'
+    }
+    EA-WriteAudit -Action 'SET_RUN_AT_STARTUP' -Detail ([string]$Enable)
+    return $r
 }
 
 # ---------- 内网连接 ----------
