@@ -25,7 +25,7 @@ function EA-InvokeApi {
     param([string]$Uri)
     EA-PrepTls
     $h = @{ 'User-Agent'='e-acc-updater'; 'Accept'='application/vnd.github+json' }
-    return Invoke-RestMethod -Uri $Uri -Headers $h -TimeoutSec 25
+    return Invoke-RestMethod -Uri $Uri -Headers $h -TimeoutSec 8
 }
 
 function EA-CheckForUpdate {
