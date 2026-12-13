@@ -1,0 +1,408 @@
+﻿#requires -Version 5.1
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
+. (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
+. (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
+
+# ===== 配色 =====
+$UI_BG      = [System.Drawing.Color]::FromArgb(245,247,250)
+$UI_CARD    = [System.Drawing.Color]::FromArgb(255,255,255)
+$UI_PRIMARY = [System.Drawing.Color]::FromArgb(47,111,237)
+$UI_PRIM_HV = [System.Drawing.Color]::FromArgb(66,130,246)
+$UI_DARK    = [System.Drawing.Color]::FromArgb(31,41,55)
+$UI_SUB     = [System.Drawing.Color]::FromArgb(107,114,128)
+$UI_BORDER  = [System.Drawing.Color]::FromArgb(226,232,240)
+$UI_RED     = [System.Drawing.Color]::FromArgb(239,68,68)
+$UI_GREEN   = [System.Drawing.Color]::FromArgb(16,185,129)
+$UI_WARN    = [System.Drawing.Color]::FromArgb(245,158,11)
+$FONT_UI    = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$FONT_MONO  = New-Object System.Drawing.Font('Consolas', 10)
+
+function Append-Text {
+    param([System.Windows.Forms.RichTextBox]$Box, [string]$Text, $Color = $null)
+    if (-not $Box) { return }
+    $prev = $Box.SelectionColor
+    if ($Color) { $Box.SelectionColor = $Color }
+    elseif ($Text.StartsWith('===')) { $Box.SelectionColor = $UI_PRIMARY }
+    elseif ($Text.StartsWith('[错误]')) { $Box.SelectionColor = $UI_RED }
+    $Box.AppendText($Text + [Environment]::NewLine)
+    $Box.SelectionColor = $prev
+    $Box.ScrollToCaret()
+}
+function Show-Error {
+    param([System.Windows.Forms.RichTextBox]$Box, $Err)
+    Append-Text $Box ("[错误] " + $Err.Exception.Message) $UI_RED
+}
+function Refresh-TunnelList {
+    $script:lstTunnels.Items.Clear()
+    foreach ($t in @(EA-GetTunnels)) {
+        $flag = if ($t.authorized) { '已授权' } else { '未授权' }
+        $script:lstTunnels.Items.Add(("{0} [{1}]" -f $t.name, $flag)) | Out-Null
+    }
+}
+function Get-SelectedTunnelName {
+    if ($script:lstTunnels.SelectedItem) {
+        return ([string]$script:lstTunnels.SelectedItem -replace '\s*\[(已授权|未授权)\]\s*$', '')
+    }
+    return $null
+}
+
+function Show-UpdateDialog {
+    # 返回 $true 表示已下载并应用了更新，需要重启
+    Append-Text $script:outLink '正在检查更新...' $UI_WARN
+    try {
+        $info = EA-CheckForUpdate
+    } catch {
+        Append-Text $script:outLink ("[更新] 检查失败: " + $_.Exception.Message) $UI_RED
+        return $false
+    }
+    if (-not $info.HasUpdate) {
+        Append-Text $script:outLink ("[更新] 已是最新版本 v" + $info.Local) $UI_GREEN
+        return $false
+    }
+    $msg = "发现新版本 v$($info.Latest)（当前 v$($info.Local)）。`n`n更新说明：`n$($info.Notes)`n`n立即下载并更新？更新会备份原程序文件，不会改动你的 config/ 与 logs/。更新后需重启 e-acc。"
+    $r = [System.Windows.Forms.MessageBox]::Show($msg, 'e-acc 更新', 'YesNo', 'Question')
+    if ($r -ne 'Yes') { return $false }
+    try {
+        Append-Text $script:outLink '[更新] 下载更新包...' $UI_WARN
+        $zip = EA-DownloadUpdate -Url $info.AssetUrl
+        $result = EA-ApplyUpdate -ZipPath $zip
+        Append-Text $script:outLink ("[更新] " + $result) $UI_GREEN
+        $verNew = EA-GetVersionFile
+        $verLabel.Text = 'v' + $verNew.version
+        return $true
+    } catch {
+        Show-Error $script:outLink $_
+        return $false
+    }
+}
+
+function Start-AutoCheck {
+    $ver = EA-GetVersionFile
+    if (-not $ver.checkOnStart) { return }
+    try {
+        $info = EA-CheckForUpdate
+        if ($info.HasUpdate) {
+            $statusLabel.Text = '  发现新版本 v' + $info.Latest + '  ·  点右上角[检查更新]升级'
+        }
+    } catch { }
+}
+
+# ===== 窗体 =====
+$form = New-Object System.Windows.Forms.Form
+$form.Text = 'e-acc - 授权网络工具箱'
+$form.Size = New-Object System.Drawing.Size(980, 700)
+$form.StartPosition = 'CenterScreen'
+$form.MinimumSize = New-Object System.Drawing.Size(860, 600)
+$form.BackColor = $UI_BG
+$form.Font = $FONT_UI
+
+# 顶部标题栏
+$header = New-Object System.Windows.Forms.Panel
+$header.Dock = 'Top'
+$header.Height = 66
+$header.BackColor = $UI_DARK
+$form.Controls.Add($header)
+$title = New-Object System.Windows.Forms.Label
+$title.Text = 'e-acc'
+$title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 18, [System.Drawing.FontStyle]::Bold)
+$title.ForeColor = [System.Drawing.Color]::White
+$title.Location = New-Object System.Drawing.Point(22, 10)
+$title.Size = New-Object System.Drawing.Size(140, 28)
+$header.Controls.Add($title)
+$subtitle = New-Object System.Windows.Forms.Label
+$subtitle.Text = '授权网络工具箱  ·  鹰角全站链路诊断  ·  本地运行'
+$subtitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
+$subtitle.Location = New-Object System.Drawing.Point(22, 40)
+$subtitle.Size = New-Object System.Drawing.Size(700, 20)
+$header.Controls.Add($subtitle)
+$badge = New-Object System.Windows.Forms.Label
+$badge.Text = '只读诊断 · 不代理'
+$badge.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$badge.ForeColor = [System.Drawing.Color]::FromArgb(167,243,208)
+$badge.BackColor = [System.Drawing.Color]::FromArgb(30,58,50)
+$badge.Location = New-Object System.Drawing.Point(800, 22)
+$badge.Size = New-Object System.Drawing.Size(160, 24)
+$badge.TextAlign = 'MiddleCenter'
+$header.Controls.Add($badge)
+
+$ver = EA-GetVersionFile
+$verLabel = New-Object System.Windows.Forms.Label
+$verLabel.Text = 'v' + $ver.version
+$verLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
+$verLabel.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
+$verLabel.Location = New-Object System.Drawing.Point(700, 24)
+$verLabel.Size = New-Object System.Drawing.Size(70, 20)
+$verLabel.TextAlign = 'MiddleRight'
+$header.Controls.Add($verLabel)
+$btnUpdate = New-Object System.Windows.Forms.Button
+$btnUpdate.Text = '检查更新'
+$btnUpdate.Location = New-Object System.Drawing.Point(770, 18)
+$btnUpdate.Size = New-Object System.Drawing.Size(108, 30)
+$btnUpdate.FlatStyle = 'Flat'
+$btnUpdate.Font = $FONT_UI
+$btnUpdate.Cursor = 'Hand'
+$btnUpdate.BackColor = [System.Drawing.Color]::FromArgb(55,65,81)
+$btnUpdate.ForeColor = [System.Drawing.Color]::White
+$btnUpdate.FlatAppearance.BorderSize = 0
+$btnUpdate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75,85,105)
+$header.Controls.Add($btnUpdate)
+
+
+$tabs = New-Object System.Windows.Forms.TabControl
+$tabs.Dock = 'Fill'
+$tabs.Font = $FONT_UI
+$tabs.Padding = New-Object System.Drawing.Point(12, 6)
+$form.Controls.Add($tabs)
+
+function New-Tab([string]$Text) {
+    $p = New-Object System.Windows.Forms.TabPage
+    $p.Text = $Text
+    $p.BackColor = $UI_BG
+    $tabs.Controls.Add($p)
+    return $p
+}
+function New-Button([string]$Text, [int]$X, [int]$Y, [int]$W = 110, [int]$H = 34, [bool]$Primary = $false) {
+    $b = New-Object System.Windows.Forms.Button
+    $b.Text = $Text
+    $b.Location = New-Object System.Drawing.Point($X, $Y)
+    $b.Size = New-Object System.Drawing.Size($W, $H)
+    $b.FlatStyle = 'Flat'
+    $b.Font = $FONT_UI
+    $b.Cursor = 'Hand'
+    if ($Primary) {
+        $b.BackColor = $UI_PRIMARY
+        $b.ForeColor = [System.Drawing.Color]::White
+        $b.FlatAppearance.BorderSize = 0
+        $b.FlatAppearance.MouseOverBackColor = $UI_PRIM_HV
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(30,90,210)
+    } else {
+        $b.BackColor = $UI_CARD
+        $b.ForeColor = $UI_DARK
+        $b.FlatAppearance.BorderColor = $UI_BORDER
+        $b.FlatAppearance.BorderSize = 1
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(239,246,255)
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(219,234,254)
+    }
+    return $b
+}
+function New-OutputBox([int]$X, [int]$Y, [int]$W, [int]$H) {
+    $r = New-Object System.Windows.Forms.RichTextBox
+    $r.Location = New-Object System.Drawing.Point($X, $Y)
+    $r.Size = New-Object System.Drawing.Size($W, $H)
+    $r.ReadOnly = $true
+    $r.Font = $FONT_MONO
+    $r.BackColor = $UI_CARD
+    $r.ForeColor = $UI_DARK
+    $r.BorderStyle = 'FixedSingle'
+    $r.Anchor = 'Top,Left,Right,Bottom'
+    return $r
+}
+function New-Card([int]$X, [int]$Y, [int]$W, [int]$H) {
+    $c = New-Object System.Windows.Forms.Panel
+    $c.Location = New-Object System.Drawing.Point($X, $Y)
+    $c.Size = New-Object System.Drawing.Size($W, $H)
+    $c.BackColor = $UI_CARD
+    $c.BorderStyle = 'FixedSingle'
+    return $c
+}
+function New-Label([string]$Text, [int]$X, [int]$Y, [int]$W = 700) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $Text
+    $l.Location = New-Object System.Drawing.Point($X, $Y)
+    $l.Size = New-Object System.Drawing.Size($W, 22)
+    $l.ForeColor = $UI_SUB
+    $l.Font = $FONT_UI
+    return $l
+}
+function New-SectionTitle([string]$Text, [int]$X, [int]$Y) {
+    $l = New-Object System.Windows.Forms.Label
+    $l.Text = $Text
+    $l.Location = New-Object System.Drawing.Point($X, $Y)
+    $l.Size = New-Object System.Drawing.Size(600, 24)
+    $l.ForeColor = $UI_DARK
+    $l.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+    return $l
+}
+
+# ===== Tab 1: 内网连接 =====
+$tabTunnel = New-Tab '内网连接'
+$tabTunnel.Controls.Add((New-SectionTitle '授权隧道' 20 16))
+$tabTunnel.Controls.Add((New-Label '只连接你拥有或已获明确授权的内网（WireGuard）。导入默认未授权。' 20 42 900))
+
+$cardTunnel = New-Card 20 72 920 180
+$tabTunnel.Controls.Add($cardTunnel)
+$script:lstTunnels = New-Object System.Windows.Forms.ListBox
+$script:lstTunnels.Location = New-Object System.Drawing.Point(16, 16)
+$script:lstTunnels.Size = New-Object System.Drawing.Size(420, 148)
+$script:lstTunnels.Font = $FONT_UI
+$script:lstTunnels.BorderStyle = 'FixedSingle'
+$cardTunnel.Controls.Add($script:lstTunnels)
+$btnImport = New-Button '导入配置' 456 20 120
+$btnAuthorize = New-Button '标记授权' 586 20 120
+$btnConnect = New-Button '连接' 716 20 90 $true
+$btnDisconnect = New-Button '断开' 816 20 90
+$btnStatus = New-Button '查看状态' 456 66 120
+$btnRefreshT = New-Button '刷新列表' 586 66 120
+foreach ($b in @($btnImport,$btnAuthorize,$btnConnect,$btnDisconnect,$btnStatus,$btnRefreshT)) { $cardTunnel.Controls.Add($b) }
+$script:outTunnel = New-OutputBox 20 268 920 340
+$tabTunnel.Controls.Add($script:outTunnel)
+
+$btnRefreshT.Add_Click({ Refresh-TunnelList })
+$btnImport.Add_Click({
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Filter = 'WireGuard 配置 (*.conf)|*.conf|所有文件 (*.*)|*.*'
+    if ($dlg.ShowDialog() -eq 'OK') {
+        try { Append-Text $script:outTunnel (EA-ImportTunnel -SourcePath $dlg.FileName); Refresh-TunnelList }
+        catch { Show-Error $script:outTunnel $_ }
+    }
+})
+$btnAuthorize.Add_Click({
+    $name = Get-SelectedTunnelName
+    if (-not $name) { Append-Text $script:outTunnel '请先选择隧道。' $UI_WARN; return }
+    $r = [System.Windows.Forms.MessageBox]::Show(
+        "确认你拥有或已获明确授权连接内网[$name]？此操作会写入审计日志。", '授权确认', 'YesNo', 'Question')
+    if ($r -eq 'Yes') {
+        try { Append-Text $script:outTunnel (EA-SetAuthorized -Name $name -Authorized $true); Refresh-TunnelList }
+        catch { Show-Error $script:outTunnel $_ }
+    }
+})
+$btnConnect.Add_Click({
+    $name = Get-SelectedTunnelName
+    if (-not $name) { Append-Text $script:outTunnel '请先选择隧道。' $UI_WARN; return }
+    try { Append-Text $script:outTunnel (EA-StartTunnel -Name $name) }
+    catch { Show-Error $script:outTunnel $_ }
+})
+$btnDisconnect.Add_Click({
+    $name = Get-SelectedTunnelName
+    if (-not $name) { Append-Text $script:outTunnel '请先选择隧道。' $UI_WARN; return }
+    try { Append-Text $script:outTunnel (EA-StopTunnel -Name $name) }
+    catch { Show-Error $script:outTunnel $_ }
+})
+$btnStatus.Add_Click({
+    try { Append-Text $script:outTunnel (EA-TunnelStatus) }
+    catch { Show-Error $script:outTunnel $_ }
+})
+
+# ===== Tab 2: 链路优化 =====
+$tabLink = New-Tab '链路优化'
+$tabLink.Controls.Add((New-SectionTitle '鹰角全站链路诊断' 20 16))
+$tabLink.Controls.Add((New-Label '只读探测（ICMP/TCP/DNS/MTU），不碰对方服务器。公开站点不需授权。' 20 42 900))
+
+$cardLink = New-Card 20 72 920 130
+$tabLink.Controls.Add($cardLink)
+$script:cmbTargets = New-Object System.Windows.Forms.ComboBox
+$script:cmbTargets.Location = New-Object System.Drawing.Point(16, 18)
+$script:cmbTargets.Size = New-Object System.Drawing.Size(360, 32)
+$script:cmbTargets.DropDownStyle = 'DropDownList'
+$script:cmbTargets.Font = $FONT_UI
+$cardLink.Controls.Add($script:cmbTargets)
+$btnPing = New-Button '测延迟' 390 16 100 $true
+$btnPort = New-Button '测端口' 500 16 100
+$btnDns = New-Button '优选DNS' 610 16 100
+$btnMtu = New-Button '探测MTU' 720 16 100
+$btnAdvice = New-Button 'TCP建议' 830 16 78
+$btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
+$btnApply = New-Button '应用TCP调优' 560 60 140
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply)) { $cardLink.Controls.Add($b) }
+$script:outLink = New-OutputBox 20 216 920 392
+$tabLink.Controls.Add($script:outLink)
+
+function Get-SelectedTarget {
+    if ($script:cmbTargets.SelectedItem) { return [string]$script:cmbTargets.SelectedItem }
+    return $null
+}
+$btnPing.Add_Click({
+    $t = Get-SelectedTarget
+    if (-not $t) { Append-Text $script:outLink '请先在 network.json 配置目标。' $UI_WARN; return }
+    try { Append-Text $script:outLink (EA-TestLatency -Target $t) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnPort.Add_Click({
+    $t = Get-SelectedTarget
+    if (-not $t) { Append-Text $script:outLink '请先选择目标。' $UI_WARN; return }
+    $obj = @((EA-GetNetworkCfg).targets) | Where-Object { $_.host -eq $t } | Select-Object -First 1
+    try { Append-Text $script:outLink (EA-TestPort -Target $t -Port ([int]$obj.port)) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnAll.Add_Click({
+    Append-Text $script:outLink '正在诊断鹰角全站，请稍候...' $UI_WARN
+    try { Append-Text $script:outLink (EA-DiagnoseAll -Count 3) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnDns.Add_Click({ try { Append-Text $script:outLink (EA-PreferredDns) } catch { Show-Error $script:outLink $_ } })
+$btnMtu.Add_Click({ try { Append-Text $script:outLink (EA-TestMtu) } catch { Show-Error $script:outLink $_ } })
+$btnAdvice.Add_Click({ try { Append-Text $script:outLink (EA-TcpAdvice) } catch { Show-Error $script:outLink $_ } })
+$btnApply.Add_Click({
+    $r = [System.Windows.Forms.MessageBox]::Show('将修改本机 TCP 全局参数，需要管理员权限并写入审计。继续？', '应用确认', 'YesNo', 'Warning')
+    if ($r -eq 'Yes') {
+        try { Append-Text $script:outLink (EA-ApplyTcp) }
+        catch { Show-Error $script:outLink $_ }
+    }
+})
+
+# ===== Tab 3: 网站加速 =====
+$tabSite = New-Tab '网站加速'
+$tabSite.Controls.Add((New-SectionTitle '网站性能加速配置' 20 16))
+$tabSite.Controls.Add((New-Label '只生成优化配置片段（preconnect/缓存头/懒加载），不代理任何网站。' 20 42 900))
+
+$cardSite = New-Card 20 72 920 90
+$tabSite.Controls.Add($cardSite)
+$script:cmbSites = New-Object System.Windows.Forms.ComboBox
+$script:cmbSites.Location = New-Object System.Drawing.Point(16, 28)
+$script:cmbSites.Size = New-Object System.Drawing.Size(360, 32)
+$script:cmbSites.DropDownStyle = 'DropDownList'
+$script:cmbSites.Font = $FONT_UI
+$cardSite.Controls.Add($script:cmbSites)
+$btnGen = New-Button '生成加速配置' 390 26 150 $true
+$btnSave = New-Button '保存到文件' 550 26 140
+foreach ($b in @($btnGen,$btnSave)) { $cardSite.Controls.Add($b) }
+$script:outSite = New-OutputBox 20 176 920 432
+$tabSite.Controls.Add($script:outSite)
+$btnGen.Add_Click({
+    $s = $script:cmbSites.SelectedItem
+    if (-not $s) { Append-Text $script:outSite '请先选择站点。' $UI_WARN; return }
+    try {
+        $script:lastSiteReport = EA-SiteReport -SiteName ([string]$s)
+        Append-Text $script:outSite $script:lastSiteReport
+    } catch { Show-Error $script:outSite $_ }
+})
+$btnSave.Add_Click({
+    if (-not $script:lastSiteReport) { Append-Text $script:outSite '请先点[生成加速配置]。' $UI_WARN; return }
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Filter = '文本文件 (*.txt)|*.txt|所有文件 (*.*)|*.*'
+    $dlg.FileName = 'e-acc-accel.txt'
+    if ($dlg.ShowDialog() -eq 'OK') {
+        try {
+            Set-Content -LiteralPath $dlg.FileName -Value $script:lastSiteReport -Encoding UTF8
+            Append-Text $script:outSite ("已保存到: " + $dlg.FileName) $UI_GREEN
+        } catch { Show-Error $script:outSite $_ }
+    }
+})
+
+# 底部状态栏
+$status = New-Object System.Windows.Forms.Panel
+$status.Dock = 'Bottom'
+$status.Height = 30
+$status.BackColor = [System.Drawing.Color]::FromArgb(239,242,247)
+$form.Controls.Add($status)
+$statusLabel = New-Object System.Windows.Forms.Label
+$statusLabel.Text = '  e-acc  ·  只连接授权目标  ·  不代理外部流量  ·  操作写入 logs/audit.log'
+$statusLabel.Font = $FONT_UI
+$statusLabel.ForeColor = $UI_SUB
+$statusLabel.Dock = 'Fill'
+$statusLabel.TextAlign = 'MiddleLeft'
+$status.Controls.Add($statusLabel)
+
+Refresh-TunnelList
+foreach ($t in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($t.host) | Out-Null }
+if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null }
+if ($script:cmbSites.Items.Count -gt 0) { $script:cmbSites.SelectedIndex = 0 }
+
+$btnUpdate.Add_Click({ [void](Show-UpdateDialog) })
+$form.Add_Shown({ $form.Activate(); Start-AutoCheck })
+
+[System.Windows.Forms.Application]::Run($form)
