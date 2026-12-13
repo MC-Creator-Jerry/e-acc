@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.1.1') '版本文件读取'
+Assert-True ($vf.version -eq '1.2.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -76,4 +76,14 @@ Assert-True ($wall -match '网络限制检测') '网络限制检测可运行'
 Assert-True ($wall -match '不绕过') '网络限制检测守住不绕过红线'
 Assert-True ($wall -match '判定') '网络限制检测给出结论'
 
-Write-Host 'ALL TESTS PASSED'  
+# v1.2.0 新增：设置 / 无终端启动 / 单实例资源
+$rootDir = Split-Path -Parent $PSScriptRoot
+Assert-True ((Test-Path -LiteralPath (Join-Path $rootDir 'e-acc.vbs'))) '无终端启动器存在'
+Assert-True ((Test-Path -LiteralPath (Join-Path $rootDir 'e-acc.ico'))) '任务栏图标存在'
+$st = EA-GetSettings
+Assert-True ($null -ne $st.autoAccelerateOnLaunch) '设置读取：打开自动加速'
+Assert-True ($null -ne $st.runAtStartup) '设置读取：开机自启'
+Assert-True ((EA-IsRunAtStartup) -is [bool]) '开机自启状态可读取（不修改）'
+Assert-True ((EA-GetStartupCommand) -match 'e-acc\.vbs') '开机自启命令走无终端启动器'
+
+Write-Host 'ALL TESTS PASSED'   
