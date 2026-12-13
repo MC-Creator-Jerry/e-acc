@@ -65,8 +65,11 @@ function EA-EnsureShortcut {
     $dir = if ($vf.launcherDir) { [string]$vf.launcherDir } else { 'E:\desktop_fast\awa' }
     $name = if ($vf.launcherName) { [string]$vf.launcherName } else { 'e-acc' }
     $script = Join-Path $root 'e-acc.ps1'
-    $psExe = Join-Path $PSHOME 'powershell.exe'
-    if (-not (Test-Path -LiteralPath $psExe)) { $psExe = 'powershell.exe' }
+    $launcher = Join-Path $root 'e-acc.vbs'
+    $wscript = Join-Path $env:SystemRoot 'System32\wscript.exe'
+    if (-not (Test-Path -LiteralPath $wscript)) { $wscript = 'wscript.exe' }
+    $ico = Join-Path $root 'e-acc.ico'
+    if (-not (Test-Path -LiteralPath $launcher)) { throw '启动器缺失：e-acc.vbs' }
     if (-not (Test-Path -LiteralPath $script)) { throw '主程序缺失：e-acc.ps1' }
     if (-not (Test-Path -LiteralPath $dir)) {
         return ('跳过：快捷方式目录不存在 ' + $dir)
@@ -75,11 +78,11 @@ function EA-EnsureShortcut {
     try {
         $ws = New-Object -ComObject WScript.Shell
         $sc = $ws.CreateShortcut($lnk)
-        $sc.TargetPath = $psExe
-        $sc.Arguments = '-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File "' + $script + '"'
+        $sc.TargetPath = $wscript
+        $sc.Arguments = '"' + $launcher + '"'
         $sc.WorkingDirectory = $root
-        $sc.Description = 'e-acc 授权网络工具箱'
-        $sc.IconLocation = $psExe + ',0'
+        $sc.Description = 'e-acc 授权网络工具箱（无终端）'
+        if (Test-Path -LiteralPath $ico) { $sc.IconLocation = $ico + ',0' } else { $sc.IconLocation = $wscript + ',0' }
         $sc.Save()
         return ('快捷方式已重建：' + $lnk)
     } catch {
@@ -102,9 +105,9 @@ function EA-ApplyUpdate {
         }
         if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'e-acc.ps1'))) { throw '更新包结构错误：找不到 e-acc.ps1' }
         $files = @(
-            'e-acc.ps1', 'README.md', 'version.json', '启动e-acc.bat',
+            'e-acc.ps1', 'README.md', 'version.json',
             'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'modules\e-acc-appscan.ps1', 'tests\test_modules.ps1',
-            'assets/幻鹰重构.jpg', 'assets/锋刃奇点.jpg'
+            'assets/幻鹰重构.jpg', 'assets/锋刃奇点.jpg', 'e-acc.vbs', 'e-acc.ico'
         )
         $bak = Join-Path $root ('logs\backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Path $bak -Force | Out-Null
