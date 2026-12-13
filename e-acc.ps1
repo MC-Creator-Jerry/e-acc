@@ -165,7 +165,7 @@ $title.Location = New-Object System.Drawing.Point(22, 10)
 $title.Size = New-Object System.Drawing.Size(140, 28)
 $header.Controls.Add($title)
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = '授权网络工具箱  ·  鹰角全站链路诊断  ·  本地运行'
+$subtitle.Text = '授权网络工具箱  ·  本地运行'
 $subtitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
 $subtitle.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
 $subtitle.Location = New-Object System.Drawing.Point(22, 40)
@@ -244,16 +244,34 @@ function New-Button([string]$Text, [int]$X, [int]$Y, [int]$W = 110, [int]$H = 34
     }
     return $b
 }
-function New-OutputBox([int]$X, [int]$Y, [int]$W, [int]$H) {
+function New-OutputBox([object]$Page, [int]$X, [int]$Y, [int]$W, [int]$H) {
+    # 输出区用 Fill 的 RichTextBox + 可缩放容器，必须显式开 ScrollBars，否则内容超出后无法往下翻。
+    $outHost = New-Object System.Windows.Forms.Panel
+    $outHost.Location = New-Object System.Drawing.Point($X, $Y)
+    $outHost.Size = New-Object System.Drawing.Size($W, $H)
+    $outHost.Anchor = 'Top,Left,Right,Bottom'
+    $outHost.BackColor = $UI_CARD
+    $outHost.BorderStyle = 'FixedSingle'
+    $Page.Controls.Add($outHost)
     $r = New-Object System.Windows.Forms.RichTextBox
-    $r.Location = New-Object System.Drawing.Point($X, $Y)
-    $r.Size = New-Object System.Drawing.Size($W, $H)
+    $r.Dock = 'Fill'
+    $r.Multiline = $true
     $r.ReadOnly = $true
+    $r.ScrollBars = 'Vertical'
+    $r.WordWrap = $false
     $r.Font = $FONT_MONO
     $r.BackColor = $UI_CARD
     $r.ForeColor = $UI_DARK
-    $r.BorderStyle = 'FixedSingle'
-    $r.Anchor = 'Top,Left,Right,Bottom'
+    $r.BorderStyle = 'None'
+    $outHost.Controls.Add($r)
+    $outHost.add_Layout({
+        param($s, $e)
+        $footer = 0
+        foreach ($c in $s.Parent.Controls) { if ($c.Dock -eq 'Bottom') { $footer += $c.Height } }
+        $avail = $s.Parent.ClientSize.Height - $s.Top - $footer - 10
+        if ($avail -lt 120) { $avail = 120 }
+        if ($s.Height -ne $avail) { $s.Height = $avail }
+    })
     return $r
 }
 function New-Card([int]$X, [int]$Y, [int]$W, [int]$H) {
@@ -283,6 +301,57 @@ function New-SectionTitle([string]$Text, [int]$X, [int]$Y) {
     return $l
 }
 
+# ===== 每页底部品牌图（幻鹰重构 + 锋刃奇点） =====
+$script:brandImgs = @()
+try {
+    foreach ($bn in @('幻鹰重构.jpg', '锋刃奇点.jpg')) {
+        $bp = Join-Path $PSScriptRoot ('assets\' + $bn)
+        if (Test-Path -LiteralPath $bp) {
+            $fs = [System.IO.File]::OpenRead($bp)
+            try {
+                $tmp = [System.Drawing.Image]::FromStream($fs)
+                try { $script:brandImgs += (New-Object System.Drawing.Bitmap($tmp)) }
+                finally { $tmp.Dispose() }
+            } finally { $fs.Dispose() }
+        }
+    }
+} catch { $script:brandImgs = @() }
+
+function New-BrandFooter {
+    param([object]$Page)
+    if ($script:brandImgs.Count -eq 0) { return $null }
+    $bar = New-Object System.Windows.Forms.Panel
+    $bar.Dock = 'Bottom'
+    $bar.Height = 54
+    $bar.BackColor = $UI_BG
+    foreach ($img in $script:brandImgs) {
+        if ($img.Height -le 0) { continue }
+        $h = 44
+        $w = [int][Math]::Round($img.Width * $h / $img.Height)
+        if ($w -gt 250) { $w = 250 }
+        $pb = New-Object System.Windows.Forms.PictureBox
+        $pb.Image = $img
+        $pb.SizeMode = 'Zoom'
+        $pb.Size = New-Object System.Drawing.Size($w, $h)
+        $pb.Location = New-Object System.Drawing.Point(0, 5)
+        $pb.BackColor = [System.Drawing.Color]::Transparent
+        $bar.Controls.Add($pb)
+    }
+    $bar.add_Layout({
+        param($s, $e)
+        $gap = 18
+        $total = 0
+        foreach ($c in $s.Controls) { $total += $c.Width }
+        if ($s.Controls.Count -gt 1) { $total += $gap * ($s.Controls.Count - 1) }
+        $x = [int][Math]::Max(8, ($s.ClientSize.Width - $total) / 2)
+        foreach ($c in $s.Controls) { $c.Left = $x; $x += $c.Width + $gap }
+    })
+    $Page.Controls.Add($bar)
+    $bar.BringToFront()
+    return $bar
+}
+
+
 # ===== Tab 1: 内网连接 =====
 $tabTunnel = New-Tab '内网连接'
 $tabTunnel.Controls.Add((New-SectionTitle '授权隧道' 20 16))
@@ -303,8 +372,8 @@ $btnDisconnect = New-Button '断开' 816 20 90
 $btnStatus = New-Button '查看状态' 456 66 120
 $btnRefreshT = New-Button '刷新列表' 586 66 120
 foreach ($b in @($btnImport,$btnAuthorize,$btnConnect,$btnDisconnect,$btnStatus,$btnRefreshT)) { $cardTunnel.Controls.Add($b) }
-$script:outTunnel = New-OutputBox 20 268 920 340
-$tabTunnel.Controls.Add($script:outTunnel)
+$script:outTunnel = New-OutputBox $tabTunnel 20 268 920 340
+New-BrandFooter $tabTunnel | Out-Null
 
 $btnRefreshT.Add_Click({ Refresh-TunnelList })
 $btnImport.Add_Click({
@@ -347,7 +416,7 @@ $tabLink = New-Tab '链路优化'
 $tabLink.Controls.Add((New-SectionTitle '鹰角全站链路诊断' 20 16))
 $tabLink.Controls.Add((New-Label '只读探测（ICMP/TCP/DNS/MTU），不碰对方服务器。公开站点不需授权。' 20 42 900))
 
-$cardLink = New-Card 20 72 920 130
+$cardLink = New-Card 20 72 920 150
 $tabLink.Controls.Add($cardLink)
 $script:cmbTargets = New-Object System.Windows.Forms.ComboBox
 $script:cmbTargets.Location = New-Object System.Drawing.Point(16, 18)
@@ -363,9 +432,12 @@ $btnAdvice = New-Button 'TCP建议' 830 16 78
 $btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
 $btnApply = New-Button '应用TCP调优' 560 60 140
 $btnLog = New-Button '诊断记录' 710 60 120
-foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog)) { $cardLink.Controls.Add($b) }
-$script:outLink = New-OutputBox 20 216 920 392
-$tabLink.Controls.Add($script:outLink)
+$btnAccel = New-Button '开启加速' 390 104 140 $true
+$hintAccel = New-Label '一键：TCP 调优 + DNS 缓存刷新 + 连接已授权隧道（不代理、不绕网）' 545 108 380
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel)) { $cardLink.Controls.Add($b) }
+$cardLink.Controls.Add($hintAccel)
+$script:outLink = New-OutputBox $tabLink 20 236 920 380
+New-BrandFooter $tabLink | Out-Null
 
 function Get-SelectedTarget {
     if ($script:cmbTargets.SelectedItem) { return [string]$script:cmbTargets.SelectedItem }
@@ -409,6 +481,25 @@ $btnApply.Add_Click({
     }
 })
 
+$script:accOn = $false
+$btnAccel.Add_Click({
+    if ($script:accOn) {
+        try {
+            Append-Text $script:outLink (EA-StopAcceleration) $UI_WARN
+            $script:accOn = $false
+            $btnAccel.Text = '开启加速'
+        } catch { Show-Error $script:outLink $_ }
+    } else {
+        Append-Text $script:outLink '正在开启加速（本机调优 + 已授权隧道）...' $UI_WARN
+        try {
+            Append-Text $script:outLink (EA-StartAcceleration) $UI_GREEN
+            $script:accOn = $true
+            $btnAccel.Text = '关闭加速'
+        } catch { Show-Error $script:outLink $_ }
+    }
+})
+
+
 # ===== Tab 3: 网站加速 =====
 $tabSite = New-Tab '网站加速'
 $tabSite.Controls.Add((New-SectionTitle '网站性能加速配置' 20 16))
@@ -422,13 +513,13 @@ $script:cmbSites.Size = New-Object System.Drawing.Size(360, 32)
 $script:cmbSites.DropDownStyle = 'DropDownList'
 $script:cmbSites.Font = $FONT_UI
 $cardSite.Controls.Add($script:cmbSites)
-$btnGen = New-Button '生成加速配置' 390 26 150 $true
-$btnSave = New-Button '保存到文件' 700 26 140
-$btnScan = New-Button '扫描已装软件' 390 26 150 $true
-$btnAddTargets = New-Button '加入诊断清单' 550 26 140
-foreach ($b in @($btnGen,$btnAddTargets,$btnSave,$btnScan)) { $cardSite.Controls.Add($b) }
-$script:outSite = New-OutputBox 20 176 920 432
-$tabSite.Controls.Add($script:outSite)
+$btnScan = New-Button '扫描已装软件' 390 26 140 $true
+$btnAddTargets = New-Button '加入诊断清单' 540 26 140
+$btnGen = New-Button '生成加速配置' 690 26 120
+$btnSave = New-Button '保存到文件' 820 26 90
+foreach ($b in @($btnScan,$btnAddTargets,$btnGen,$btnSave)) { $cardSite.Controls.Add($b) }
+$script:outSite = New-OutputBox $tabSite 20 176 920 430
+New-BrandFooter $tabSite | Out-Null
 $btnGen.Add_Click({
     $s = $script:cmbSites.SelectedItem
     if (-not $s) { Append-Text $script:outSite '请先选择站点。' $UI_WARN; return }
