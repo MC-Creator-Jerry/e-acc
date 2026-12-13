@@ -355,6 +355,110 @@ function EA-StopAcceleration {
     return ($lines -join "`n")
 }
 
+
+# ---------- 网络限制只读检测（不绕过、不改代理/hosts） ----------
+function EA-DetectNetworkWall {
+    $lines = @('=== 网络限制检测（只读，不绕过任何限制） ===')
+    $probeHosts = @('www.baidu.com', 'github.com', 'www.microsoft.com')
+
+    # 1) 默认网关连通性
+    $gw = ''
+    try {
+        $route = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue |
+            Sort-Object RouteMetric | Select-Object -First 1
+        if ($route) { $gw = [string]$route.NextHop }
+    } catch { }
+    if ($gw -and $gw -ne '0.0.0.0') {
+        $ping = New-Object System.Net.NetworkInformation.Ping
+        try {
+            $r = $ping.Send($gw, 1000)
+            if ($r.Status -eq 'Success') { $lines += ("默认网关 {0}: 可达 {1} ms" -f $gw, $r.RoundtripTime) }
+            else { $lines += ("默认网关 {0}: 不可达（{1}）" -f $gw, $r.Status) }
+        } catch { $lines += ("默认网关 {0}: 探测失败（{1}）" -f $gw, $_.Exception.Message) }
+    } else {
+        $lines += '默认网关: 未获取到（可能未联网或路由表异常）'
+    }
+
+    # 2) DNS 解析
+    $dnsOk = 0
+    $dnsOdd = 0
+    foreach ($h in $probeHosts) {
+        try {
+            $ips = @([Net.Dns]::GetHostAddresses($h))
+            if ($ips.Count -gt 0) {
+                $dnsOk++
+                $addr = (($ips | Select-Object -First 2 | ForEach-Object { $_.IPAddressToString }) -join ',')
+                $odd = @($ips | Where-Object { $_.IPAddressToString -match '^(127\.|10\.|192\.168\.|169\.254\.|172\.(1[6-9]|2\d|3[01])\.)' })
+                if ($odd.Count -gt 0) {
+                    $dnsOdd++
+                    $lines += ("DNS {0}: 返回本机/私网地址 ({1})，疑似 hosts 或本地代理接管" -f $h, $addr)
+                } else {
+                    $lines += ("DNS {0}: 正常 ({1})" -f $h, $addr)
+                }
+                continue
+            }
+        } catch { }
+        $lines += ("DNS {0}: 解析失败" -f $h)
+    }
+
+    # 3) TCP 443 直连（只读握手，不代理、不发送业务请求）
+    $tcpOk = 0
+    foreach ($h in $probeHosts) {
+        $client = New-Object System.Net.Sockets.TcpClient
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $ok = $false
+        try {
+            $iar = $client.BeginConnect($h, 443, $null, $null)
+            $ok = $iar.AsyncWaitHandle.WaitOne(1500)
+            if ($ok) { $client.EndConnect($iar); $sw.Stop() }
+        } catch { $ok = $false } finally { $client.Close() }
+        if ($ok) {
+            $tcpOk++
+            $oddTcp = @($h | Where-Object { $h -eq 'github.com' -and $dnsOdd -gt 0 })
+            if ($oddTcp.Count -gt 0) {
+                $lines += ("TCP {0}:443 可连 ({1} ms，但解析被接管，不能作为公网直连证据)" -f $h, $sw.ElapsedMilliseconds)
+            } else {
+                $lines += ("TCP {0}:443 直连正常 ({1} ms)" -f $h, $sw.ElapsedMilliseconds)
+            }
+        } else {
+            $lines += ("TCP {0}:443 直连失败" -f $h)
+        }
+    }
+
+    # 4) 系统代理（只读查看；本工具不修改）
+    $proxyOn = $false
+    $proxyInfo = '未启用'
+    try {
+        $ps = Get-ItemProperty -Path 'HKCU://Software//Microsoft//Windows//CurrentVersion//Internet Settings' -ErrorAction SilentlyContinue
+        if ($ps -and $ps.ProxyEnable -eq 1 -and $ps.ProxyServer) {
+            $proxyOn = $true
+            $proxyInfo = '已启用 (' + [string]$ps.ProxyServer + ')'
+        } elseif ($ps -and $ps.AutoConfigURL) {
+            $proxyInfo = '未启用，但配置了自动代理脚本'
+        }
+    } catch { }
+    $lines += ('系统代理: ' + $proxyInfo)
+
+    # 5) 结论（只描述现象，绝不给出绕过方案）
+    if ($proxyOn) { $lines += '注意：系统代理已开启，部分结果可能经代理转发，不代表直连状态。' }
+    if ($dnsOk -eq 0 -and $tcpOk -eq 0) {
+        $lines += '判定：DNS 与 TCP 443 均失败，本机出站访问疑似被网关/防火墙阻断。'
+    } elseif ($dnsOk -gt 0 -and $tcpOk -eq 0) {
+        $lines += '判定：DNS 正常但 TCP 443 直连全失败，疑似出站 HTTPS 被限制。'
+    } elseif ($dnsOk -eq 0 -and $tcpOk -gt 0) {
+        $lines += '判定：DNS 解析异常但直连可达，疑似 DNS 被限制或劫持。'
+    } elseif ($dnsOdd -gt 0) {
+        $lines += '判定：存在本机/私网 DNS 解析（hosts 或本地代理接管），TCP 结果不能代表公网直连；未发现全局阻断。'
+    } elseif ($dnsOk -lt $probeHosts.Count -or $tcpOk -lt $probeHosts.Count) {
+        $lines += '判定：部分探测目标失败，可能是单站限制或域名解析异常；未发现全局阻断。'
+    } else {
+        $lines += '判定：未发现明显出站阻断。'
+    }
+    $lines += '说明：本检测只读，不修改代理/hosts，也不提供任何绕过方式。'
+    EA-WriteAudit -Action 'DETECT_NETWORK_RESTRICTION' -Detail ("dns=$dnsOk/3; dnsOdd=$dnsOdd; tcp=$tcpOk/3; proxy=$proxyOn")
+    return ($lines -join "`n")
+}
+
 # ---------- 网站加速配置生成 ----------
 function EA-GetSites {
     $obj = EA-ReadJson -Path $EA_SITE_CONFIG -Default ([pscustomobject]@{ sites = @() })
