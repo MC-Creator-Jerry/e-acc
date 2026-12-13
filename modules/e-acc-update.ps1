@@ -103,7 +103,8 @@ function EA-ApplyUpdate {
         if (-not (Test-Path -LiteralPath (Join-Path $srcRoot 'e-acc.ps1'))) { throw '更新包结构错误：找不到 e-acc.ps1' }
         $files = @(
             'e-acc.ps1', 'README.md', 'version.json', '启动e-acc.bat',
-            'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'modules\e-acc-appscan.ps1', 'tests\test_modules.ps1'
+            'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'modules\e-acc-appscan.ps1', 'tests\test_modules.ps1',
+            'assets/幻鹰重构.jpg', 'assets/锋刃奇点.jpg'
         )
         $bak = Join-Path $root ('logs\backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Path $bak -Force | Out-Null
