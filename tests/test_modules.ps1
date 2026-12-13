@@ -2,6 +2,7 @@
 $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-core.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-appscan.ps1')
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -45,5 +46,14 @@ Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
 Assert-True (EA-CompareVersion -A 'v1.2.0' -B '1.1.9') 'v前缀版本号比较'
+
+# 软件扫描模块
+$inst = @(EA-GetInstalledApps)
+Assert-True ($inst.Count -ge 0) '已安装软件扫描'
+$mapKeys = @($script:EA_AppDomainMap.Keys)
+Assert-True ($mapKeys.Count -ge 20) '软件域名映射表加载'
+$matched = @(EA-MatchAppDomains -Apps @([pscustomobject]@{Name='Steam';Publisher='Valve'}))
+Assert-True ($matched.Count -ge 1) 'Steam 域名匹配'
+Assert-True (($matched[0].Domains -contains 'store.steampowered.com')) 'Steam 官方域名正确'
 
 Write-Host 'ALL TESTS PASSED' 
