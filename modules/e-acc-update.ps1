@@ -107,7 +107,9 @@ function EA-ApplyUpdate {
         $files = @(
             'e-acc.ps1', 'README.md', 'version.json',
             'modules\e-acc-core.ps1', 'modules\e-acc-update.ps1', 'modules\e-acc-appscan.ps1', 'tests\test_modules.ps1',
-            'assets/幻鹰重构.jpg', 'assets/锋刃奇点.jpg', 'e-acc.vbs', 'e-acc.ico'
+            'assets/幻鹰重构.jpg', 'assets/锋刃奇点.jpg', 'e-acc.vbs', 'e-acc.ico',
+            'assets/e-acc-icon.svg', 'assets/e-acc-wordmark.svg',
+            'assets/e-acc-icon-512.png', 'assets/e-acc-wordmark.png'
         )
         $bak = Join-Path $root ('logs\backup-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
         New-Item -ItemType Directory -Path $bak -Force | Out-Null
