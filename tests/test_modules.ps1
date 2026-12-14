@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.4.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.5.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -109,5 +109,10 @@ Assert-True ($db -match 'DNS 批量基准') 'DNS 基准可运行'
 $cn = EA-ShowConnections
 Assert-True ($cn -match '只读') '本机连接查看可运行'
 Assert-True ((Get-Command EA-ExportReport).Parameters.ContainsKey('Format')) '报告导出支持格式参数'
+
+# v1.5.0 新增：品牌 logo 资源
+Assert-True (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\assets\e-acc-icon.svg')) '图标 SVG 资源存在'
+Assert-True (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\assets\e-acc-wordmark.svg')) '主标 SVG 资源存在'
+Assert-True ((Get-Item (Join-Path $PSScriptRoot '..\e-acc.ico')).Length -gt 20000) '程序图标已换成新版'
 
 Write-Host 'ALL TESTS PASSED'
