@@ -624,3 +624,180 @@ function EA-AddDomainsToTargets {
     }
     return ("已加入 {0} 个只读诊断目标到 config/network.json（public=true，owned 保持不变）。" -f $added)
 }
+
+
+# ---------- 同类工具对标新增：只读诊断能力（不代理/不绕网） ----------
+function EA-TraceRoute {
+    param([string]$Target, [int]$MaxHops = 20, [int]$TimeoutMs = 1000)
+    EA-AssertDiag -HostName $Target | Out-Null
+    $lines = @("=== 路由追踪 $Target（最多 $MaxHops 跳，只读） ===")
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $opts = New-Object System.Net.NetworkInformation.PingOptions
+    $opts.TTL = 1
+    $opts.DontFragment = $false
+    $buf = New-Object byte[] 32
+    $reached = $false
+    for ($ttl = 1; $ttl -le $MaxHops; $ttl++) {
+        $opts.TTL = $ttl
+        $hopLines = @()
+        $any = $false
+        $hopAddr = ''
+        for ($p = 1; $p -le 3; $p++) {
+            try {
+                $r = $ping.Send($Target, $TimeoutMs, $buf, $opts)
+                $any = $true
+                if ($r.Status -eq 'Success') {
+                    $hopLines += ("{0} ms" -f $r.RoundtripTime)
+                    if ($r.Address) { $hopAddr = [string]$r.Address }
+                } elseif ($r.Status -eq 'TimedOut') {
+                    $hopLines += "*"
+                } else {
+                    $hopLines += ([string]$r.Status)
+                }
+            } catch { $hopLines += "*" }
+        }
+        $addr = ''
+        if ($hopAddr) {
+            try { $addr = ([Net.Dns]::GetHostEntry($hopAddr)).HostName } catch { $addr = $hopAddr }
+        }
+        $lines += ("{0,2}  {1,-20}  {2}" -f $ttl, $addr, ($hopLines -join '  '))
+        # 该跳 Echo 成功且命中目标 IP 时提前结束
+        if ($hopAddr) {
+            try {
+                $targetIps = @([Net.Dns]::GetHostAddresses($Target) | ForEach-Object { $_.IPAddressToString })
+                if ($targetIps -contains $hopAddr) { $reached = $true }
+            } catch { }
+        }
+        if ($reached) { break }
+    }
+    $lines += '说明：* 表示该跳未响应（常见于运营商隐藏 ICMP），不等于链路故障。'
+    return ($lines -join "`n")
+}
+
+function EA-PingStats {
+    param([string]$Target, [int]$Count = 20, [int]$IntervalMs = 200)
+    EA-AssertDiag -HostName $Target | Out-Null
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $samples = @()
+    $lost = 0
+    for ($i = 0; $i -lt $Count; $i++) {
+        try {
+            $r = $ping.Send($Target, 1500)
+            if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime } else { $lost++ }
+        } catch { $lost++ }
+        if ($i -lt $Count - 1) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    if ($samples.Count -eq 0) { return ("{0}: {1}/{2} 全部丢包，主机不可达" -f $Target, $lost, $Count) }
+    $avg = [math]::Round((($samples | Measure-Object -Average).Average), 2)
+    $min = ($samples | Measure-Object -Minimum).Minimum
+    $max = ($samples | Measure-Object -Maximum).Maximum
+    $dev = 0
+    if ($samples.Count -gt 1) {
+        $mean = ($samples | Measure-Object -Average).Average
+        $sq = 0
+        foreach ($v in $samples) { $sq += [math]::Pow(($v - $mean), 2) }
+        $dev = [math]::Round([math]::Sqrt($sq / $samples.Count), 2)
+    }
+    $jitter = 0
+    for ($i = 1; $i -lt $samples.Count; $i++) { $jitter += [math]::Abs($samples[$i] - $samples[$i-1]) }
+    if ($samples.Count -gt 1) { $jitter = [math]::Round($jitter / ($samples.Count - 1), 2) }
+    $lossRate = [math]::Round(($lost / $Count) * 100, 1)
+    $lines = @(
+        ("=== 连续 Ping 质量统计 {0}（{1} 次，间隔 {2} ms，只读） ===" -f $Target, $Count, $IntervalMs),
+        ("发送 {0} / 收到 {1} / 丢包 {2}（丢包率 {3}%）" -f $Count, $samples.Count, $lost, $lossRate),
+        ("延迟 最小 {0} ms / 平均 {1} ms / 最大 {2} ms" -f $min, $avg, $max),
+        ("抖动(Jitter) {0} ms / 标准差 {1} ms" -f $jitter, $dev)
+    )
+    return ($lines -join "`n")
+}
+
+function EA-DnsBenchmark {
+    [int]$Samples = 3
+    $cfg = EA-GetNetworkCfg
+    $servers = @($cfg.dnsServers)
+    if ($servers.Count -eq 0) { return '未配置 DNS 候选' }
+    $probeDomains = @('www.baidu.com', 'github.com', 'www.microsoft.com')
+    $lines = @("=== DNS 批量基准（$($servers.Count) 个候选 × $($probeDomains.Count) 域名，只读） ===")
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $rows = @()
+    foreach ($s in $servers) {
+        $lat = @()
+        for ($i = 0; $i -lt $Samples; $i++) {
+            try { $r = $ping.Send([string]$s, 1000); if ($r.Status -eq 'Success') { $lat += [long]$r.RoundtripTime } } catch { }
+        }
+        $avgLat = if ($lat.Count -gt 0) { [math]::Round((($lat | Measure-Object -Average).Average), 1) } else { -1 }
+        $resolveOk = 0
+        foreach ($d in $probeDomains) {
+            try { if (@([Net.Dns]::GetHostAddresses($d)).Count -gt 0) { $resolveOk++ } } catch { }
+        }
+        $rows += [pscustomobject]@{ Server=[string]$s; Lat=$avgLat; Resolve=$resolveOk }
+    }
+    foreach ($r in ($rows | Sort-Object @{Expression={ if ($_.Lat -lt 0) { 99999 } else { $_.Lat } }})) {
+        $latStr = if ($r.Lat -lt 0) { '无响应' } else { ("{0} ms" -f $r.Lat) }
+        $lines += ("{0,-18} 延迟 {1,-10} 域名解析 {2}/{3}" -f $r.Server, $latStr, $r.Resolve, $probeDomains.Count)
+    }
+    $lines += '说明：系统当前 DNS 由网络设置决定，本工具只测候选服务器的响应与解析，不修改任何 DNS 设置。'
+    return ($lines -join "`n")
+}
+
+function EA-ShowConnections {
+    $lines = @('=== 本机 TCP 连接与监听端口（只读） ===')
+    try {
+        $conns = @(Get-NetTCPConnection -ErrorAction Stop)
+        $listening = @($conns | Where-Object { $_.State -eq 'Listen' })
+        $established = @($conns | Where-Object { $_.State -eq 'Established' })
+        $lines += ("监听端口 {0} 个，已建立连接 {1} 个" -f $listening.Count, $established.Count)
+        $lines += ''
+        $lines += '--- 监听端口（前 30） ---'
+        foreach ($c in ($listening | Select-Object -First 30)) {
+            $pname = ''
+            try { $pname = (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { }
+            $lines += ("{0}:{1}  {2}" -f $c.LocalAddress, $c.LocalPort, $pname)
+        }
+        $lines += ''
+        $lines += '--- 已建立连接（前 30） ---'
+        foreach ($c in ($established | Select-Object -First 30)) {
+            $pname = ''
+            try { $pname = (Get-Process -Id $c.OwningProcess -ErrorAction SilentlyContinue).ProcessName } catch { }
+            $lines += ("{0}:{1} -> {2}:{3}  {4}" -f $c.LocalAddress, $c.LocalPort, $c.RemoteAddress, $c.RemotePort, $pname)
+        }
+    } catch {
+        $lines += ('读取连接失败：' + $_.Exception.Message)
+    }
+    $lines += '说明：仅读取本机连接表，不修改、不拦截任何连接。'
+    return ($lines -join "`n")
+}
+
+function EA-ExportReport {
+    param([string]$OutDir, [string]$Format = 'html')
+    if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'logs' }
+    if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $diag = Join-Path $OutDir 'diagnostics.log'
+    $audit = Join-Path (Split-Path -Parent $PSScriptRoot) 'logs\audit.log'
+    $diagText = if (Test-Path -LiteralPath $diag) { [System.IO.File]::ReadAllText($diag, [System.Text.Encoding]::UTF8) } else { '' }
+    $auditText = if (Test-Path -LiteralPath $audit) { [System.IO.File]::ReadAllText($audit, [System.Text.Encoding]::UTF8) } else { '' }
+    $cfg = EA-GetNetworkCfg
+    $targets = @($cfg.targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true })
+    if ($Format -eq 'html') {
+        $path = Join-Path $OutDir ("e-acc-report-$stamp.html")
+        $rows = ($targets | ForEach-Object { ("<tr><td>{0}</td><td>{1}</td><td>{2}</td></tr>" -f [System.Net.WebUtility]::HtmlEncode([string]$_.name), [System.Net.WebUtility]::HtmlEncode([string]$_.host), [System.Net.WebUtility]::HtmlEncode([string]$_.group)) }) -join ''
+        $html = @"
+<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>e-acc 诊断报告 $stamp</title>
+<style>body{font-family:Consolas,monospace;background:#f5f7fa;color:#1f2937;margin:24px}h1{font-size:20px;color:#2f6fed}table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #e2e8f0;padding:6px 10px;font-size:13px}th{background:#2f6fed;color:#fff}pre{background:#fff;border:1px solid #e2e8f0;padding:12px;white-space:pre-wrap;word-break:break-all}</style></head><body>
+<h1>e-acc 链路诊断报告</h1><p>生成时间：$stamp　工具版本：v1.4.0</p>
+<h2>诊断目标（$($targets.Count) 个）</h2><table><tr><th>名称</th><th>主机</th><th>分组</th></tr>$rows</table>
+<h2>诊断日志</h2><pre>$([System.Net.WebUtility]::HtmlEncode($diagText))</pre>
+<h2>审计日志</h2><pre>$([System.Net.WebUtility]::HtmlEncode($auditText))</pre>
+</body></html>
+"@
+        [System.IO.File]::WriteAllText($path, $html, (New-Object System.Text.UTF8Encoding($false)))
+    } else {
+        $path = Join-Path $OutDir ("e-acc-report-$stamp.txt")
+        $txt = @("e-acc 诊断报告 $stamp", '', '=== 诊断日志 ===', $diagText, '', '=== 审计日志 ===', $auditText)
+        [System.IO.File]::WriteAllText($path, ($txt -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    }
+    EA-WriteAudit -Action 'EXPORT_REPORT' -Detail ([string]$path)
+    return ("报告已导出：$path")
+}
+
