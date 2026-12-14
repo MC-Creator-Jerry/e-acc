@@ -563,7 +563,7 @@ $tabLink = New-Tab '链路优化'
 $tabLink.Controls.Add((New-SectionTitle '鹰角全站链路诊断' 20 16))
 $tabLink.Controls.Add((New-Label '只读探测（ICMP/TCP/DNS/MTU），不碰对方服务器。公开站点不需授权。' 20 42 900))
 
-$cardLink = New-Card 20 72 920 150
+$cardLink = New-Card 20 72 920 196
 $tabLink.Controls.Add($cardLink)
 $script:cmbTargets = New-Object System.Windows.Forms.ComboBox
 $script:cmbTargets.Location = New-Object System.Drawing.Point(16, 18)
@@ -581,10 +581,17 @@ $btnApply = New-Button '应用TCP调优' 560 60 140
 $btnLog = New-Button '诊断记录' 710 60 120
 $btnAccel = New-Button '开启加速' 390 104 140 $true
 $btnWall = New-Button '网络限制检测' 540 104 140
+$btnTrace = New-Button '路由追踪' 20 148 110
+$btnStats = New-Button 'Ping质量' 140 148 110
+$btnDnsBm = New-Button 'DNS基准' 260 148 110
+$btnConns = New-Button '本机连接' 380 148 110
+$btnExport = New-Button '导出报告' 500 148 110 $true
+$hintMore = New-Label '对标同类工具：路由追踪/丢包抖动/DNS基准/连接表/报告导出，全部只读' 620 152 300
 $hintAccel = New-Label '加速=本机调优+已授权隧道；检测=只读探测，不绕过限制' 690 108 250
-foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel,$btnWall)) { $cardLink.Controls.Add($b) }
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel,$btnWall,$btnTrace,$btnStats,$btnDnsBm,$btnConns,$btnExport)) { $cardLink.Controls.Add($b) }
 $cardLink.Controls.Add($hintAccel)
-$script:outLink = New-OutputBox $tabLink 20 236 920 380
+$cardLink.Controls.Add($hintMore)
+$script:outLink = New-OutputBox $tabLink 20 282 920 334
 New-BrandFooter $tabLink | Out-Null
 
 function Get-SelectedTarget {
@@ -653,6 +660,48 @@ $btnWall.Add_Click({
     Append-Text $script:outLink '正在只读检测网络限制（DNS/TCP 443/网关/代理），请稍候...' $UI_WARN
     try { Append-Text $script:outLink (EA-DetectNetworkWall) }
     catch { Show-Error $script:outLink $_ }
+})
+
+$btnTrace.Add_Click({
+    $t = Get-SelectedTarget
+    if (-not $t) { Append-Text $script:outLink '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outLink ("正在路由追踪 $t，请稍候...") $UI_WARN
+    try { Append-Text $script:outLink (EA-TraceRoute -Target $t) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnStats.Add_Click({
+    $t = Get-SelectedTarget
+    if (-not $t) { Append-Text $script:outLink '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outLink ("正在做 20 次连续 Ping 统计（约 4 秒）...") $UI_WARN
+    try { Append-Text $script:outLink (EA-PingStats -Target $t -Count 20 -IntervalMs 200) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnDnsBm.Add_Click({
+    Append-Text $script:outLink '正在测全部 DNS 候选（只读，不修改系统 DNS）...' $UI_WARN
+    try { Append-Text $script:outLink (EA-DnsBenchmark) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnConns.Add_Click({
+    try { Append-Text $script:outLink (EA-ShowConnections) }
+    catch { Show-Error $script:outLink $_ }
+})
+$btnExport.Add_Click({
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Filter = 'HTML 报告 (*.html)|*.html|文本报告 (*.txt)|*.txt'
+    $dlg.FileName = ('e-acc-report-' + (Get-Date -Format 'yyyyMMdd-HHmmss'))
+    if ($dlg.ShowDialog() -eq 'OK') {
+        $dir = Split-Path -Parent $dlg.FileName
+        $fmt = if ($dlg.FileName -match '\.txt$') { 'txt' } else { 'html' }
+        try {
+            $r = EA-ExportReport -OutDir $dir -Format $fmt
+            # ExportReport 用时间戳命名；把它重命名为用户在对话框里指定的文件名
+            $gen = ([regex]::Match($r, '报告已导出：(.+)$')).Groups[1].Value
+            if ($gen -and (Test-Path -LiteralPath $gen) -and $gen -ne $dlg.FileName) {
+                Move-Item -LiteralPath $gen -Destination $dlg.FileName -Force
+            }
+            Append-Text $script:outLink ('报告已导出：' + $dlg.FileName) $UI_GREEN
+        } catch { Show-Error $script:outLink $_ }
+    }
 })
 
 
