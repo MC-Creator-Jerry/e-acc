@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.3.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.4.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -93,4 +93,21 @@ Assert-True ($mainSrc -match 'NotifyIcon') '主程序含托盘图标 NotifyIcon'
 Assert-True ($mainSrc -match 'e-acc-show-window') '主程序含单实例托盘唤醒事件'
 Assert-True ($mainSrc -match 'FormClosing') '主程序含关窗口收进托盘处理'
 
-Write-Host 'ALL TESTS PASSED'   
+# v1.4.0 新增：对标同类工具的只读诊断能力
+Assert-True ((Get-Command EA-TraceRoute -ErrorAction SilentlyContinue) -ne $null) '路由追踪函数存在'
+Assert-True ((Get-Command EA-PingStats -ErrorAction SilentlyContinue) -ne $null) 'Ping质量统计函数存在'
+Assert-True ((Get-Command EA-DnsBenchmark -ErrorAction SilentlyContinue) -ne $null) 'DNS基准函数存在'
+Assert-True ((EA-GetNetworkCfg).dnsServers.Count -ge 1) 'DNS 候选已配置'
+Assert-True ((Get-Command EA-ShowConnections -ErrorAction SilentlyContinue) -ne $null) '本机连接查看函数存在'
+Assert-True ((Get-Command EA-ExportReport -ErrorAction SilentlyContinue) -ne $null) '报告导出函数存在'
+$tr = EA-TraceRoute -Target 'www.hypergryph.com' -MaxHops 3
+Assert-True ($tr -match '路由追踪') '路由追踪可运行（公开站只读）'
+$ps = EA-PingStats -Target 'www.hypergryph.com' -Count 3 -IntervalMs 50
+Assert-True ($ps -match '丢包率') 'Ping 质量统计可运行'
+$db = EA-DnsBenchmark
+Assert-True ($db -match 'DNS 批量基准') 'DNS 基准可运行'
+$cn = EA-ShowConnections
+Assert-True ($cn -match '只读') '本机连接查看可运行'
+Assert-True ((Get-Command EA-ExportReport).Parameters.ContainsKey('Format')) '报告导出支持格式参数'
+
+Write-Host 'ALL TESTS PASSED'
