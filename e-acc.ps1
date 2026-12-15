@@ -1,6 +1,19 @@
 ﻿#requires -Version 5.1
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+# 视觉样式 + 高分屏清晰渲染：关闭 DPI 虚拟化，避免界面被系统拉伸发虚
+try { [System.Windows.Forms.Application]::EnableVisualStyles() } catch { }
+try { [System.Windows.Forms.Application]::SetCompatibleTextRenderingDefault($false) } catch { }
+try {
+    Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class EAccDpi {
+    [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+}
+'@ -ErrorAction SilentlyContinue
+    [void][EAccDpi]::SetProcessDPIAware()
+} catch { }
 
 . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
@@ -419,6 +432,15 @@ function New-OutputBox([object]$Page, [int]$X, [int]$Y, [int]$W, [int]$H) {
         if ($avail -lt 120) { $avail = 120 }
         if ($s.Height -ne $avail) { $s.Height = $avail }
     })
+    # 右键菜单：诊断输出可复制/全选/清空（原来是只读框，无法方便取走结果）
+    $ctx = New-Object System.Windows.Forms.ContextMenuStrip
+    $miCopy = $ctx.Items.Add('复制选中')
+    $miCopy.Add_Click({ if ($r.SelectionLength -gt 0) { $r.Copy() } })
+    $miAll = $ctx.Items.Add('全选')
+    $miAll.Add_Click({ $r.SelectAll(); $r.Focus() })
+    $miClear = $ctx.Items.Add('清空输出')
+    $miClear.Add_Click({ $r.Clear() })
+    $r.ContextMenuStrip = $ctx
     return $r
 }
 function New-Card([int]$X, [int]$Y, [int]$W, [int]$H) {
@@ -426,7 +448,14 @@ function New-Card([int]$X, [int]$Y, [int]$W, [int]$H) {
     $c.Location = New-Object System.Drawing.Point($X, $Y)
     $c.Size = New-Object System.Drawing.Size($W, $H)
     $c.BackColor = $UI_CARD
-    $c.BorderStyle = 'FixedSingle'
+    # 自绘浅灰描边：FixedSingle 的系统深色边框在浅色主题里太突兀
+    $c.add_Paint({
+        param($s, $e)
+        $pen = New-Object System.Drawing.Pen($UI_BORDER, 1)
+        try {
+            $e.Graphics.DrawRectangle($pen, (New-Object System.Drawing.Rectangle(0, 0, ($s.Width - 1), ($s.Height - 1))))
+        } finally { $pen.Dispose() }
+    })
     return $c
 }
 function New-Label([string]$Text, [int]$X, [int]$Y, [int]$W = 700) {
@@ -650,6 +679,16 @@ function Update-AccelHint {
             $hintAccel.Text = $fallback
         }
     } catch { $hintAccel.Text = $fallback }
+    try {
+        $st2 = EA-GetAccelStatus
+        if ($script:accOn -and $st2 -and $st2.enabled -and $st2.afterMs -ge 0) {
+            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名 · {1} ms" -f $st2.dnsWarmed, $st2.afterMs)
+        } elseif ($script:accOn -and $st2 -and $st2.enabled) {
+            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名" -f $st2.dnsWarmed)
+        } else {
+            $statusAccel.Text = ''
+        }
+    } catch { }
 }
 function Invoke-AccelToggle {
     if ($script:accOn) {
@@ -800,6 +839,14 @@ $statusLabel.ForeColor = $UI_SUB
 $statusLabel.Dock = 'Fill'
 $statusLabel.TextAlign = 'MiddleLeft'
 $status.Controls.Add($statusLabel)
+$statusAccel = New-Object System.Windows.Forms.Label
+$statusAccel.Text = ''
+$statusAccel.Font = $FONT_UI
+$statusAccel.ForeColor = $UI_PRIMARY
+$statusAccel.Dock = 'Right'
+$statusAccel.Width = 260
+$statusAccel.TextAlign = 'MiddleRight'
+$status.Controls.Add($statusAccel)
 $tabs.BringToFront()
 
 Refresh-TunnelList
