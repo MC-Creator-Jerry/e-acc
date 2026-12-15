@@ -236,38 +236,57 @@ function EA-DiagnoseAll {
     $cfg = EA-GetNetworkCfg
     $targets = @($cfg.targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true })
     if ($targets.Count -eq 0) { return '无诊断目标' }
-    $rows = @()
-    $ping = New-Object System.Net.NetworkInformation.Ping
+
+    # 并发发起全部 ICMP 探测：总耗时接近单次超时，而非串行 N 倍。
+    $pending = @()
     foreach ($tg in $targets) {
-        $samples = @()
+        $hostName = [string]$tg.host
         for ($i = 0; $i -lt $Count; $i++) {
-            try { $r = $ping.Send([string]$tg.host, 1500); if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime } } catch { }
+            try {
+                $p = New-Object System.Net.NetworkInformation.Ping
+                $pending += [pscustomobject]@{ Target = $tg; Task = $p.SendPingAsync($hostName, 1500) }
+            } catch { }
         }
+    }
+    $results = New-Object System.Collections.ArrayList
+    foreach ($item in $pending) {
+        try {
+            $r = $item.Task.GetAwaiter().GetResult()
+            if ($r.Status -eq 'Success') {
+                [void]$results.Add([pscustomobject]@{ Host = [string]$item.Target.host; Rtt = [long]$r.RoundtripTime })
+            }
+        } catch { }
+    }
+
+    $rows = @()
+    foreach ($tg in $targets) {
+        $key = [string]$tg.host
+        $samples = @($results | Where-Object { $_.Host -eq $key } | ForEach-Object { $_.Rtt })
         if ($samples.Count -gt 0) {
             $avg = [math]::Round((($samples | Measure-Object -Average).Average), 1)
-            $rows += [pscustomobject]@{ Name=[string]$tg.name; Host=[string]$tg.host; Avg=$avg; Ok=$samples.Count; Mode='ICMP' }
+            $rows += [pscustomobject]@{ Name = [string]$tg.name; Host = $key; Avg = $avg; Ok = $samples.Count; Mode = 'ICMP' }
         } else {
-            # ICMP 被禁时回退到 TCP 端口探测（只读连接测试）
+            # ICMP 被禁时回退 TCP 握手（只读连接测试，不代理、不绕网）
             $port = if ($tg.port) { [int]$tg.port } else { 443 }
             $client = New-Object System.Net.Sockets.TcpClient
             $sw = [Diagnostics.Stopwatch]::StartNew()
             $tcpOk = $false
             try {
-                $iar = $client.BeginConnect([string]$tg.host, $port, $null, $null)
+                $iar = $client.BeginConnect($key, $port, $null, $null)
                 $tcpOk = $iar.AsyncWaitHandle.WaitOne(2000)
                 if ($tcpOk) { $client.EndConnect($iar); $sw.Stop() }
             } catch { } finally { $client.Close() }
             if ($tcpOk) {
-                $rows += [pscustomobject]@{ Name=[string]$tg.name; Host=[string]$tg.host; Avg=[double]$sw.ElapsedMilliseconds; Ok=1; Mode="TCP:$port" }
+                $rows += [pscustomobject]@{ Name = [string]$tg.name; Host = $key; Avg = [double]$sw.ElapsedMilliseconds; Ok = 1; Mode = "TCP:$port" }
             } else {
-                $rows += [pscustomobject]@{ Name=[string]$tg.name; Host=[string]$tg.host; Avg=-1; Ok=0; Mode="TCP:$port" }
+                $rows += [pscustomobject]@{ Name = [string]$tg.name; Host = $key; Avg = -1; Ok = 0; Mode = "TCP:$port" }
             }
         }
     }
-    $lines = @("=== e-acc 全站链路诊断（ICMP/TCP 只读，不碰对方服务器） ===")
+    $lines = @("=== e-acc 全站链路诊断（ICMP/TCP 只读，不碰对方服务器 · 并发） ===")
     foreach ($r in ($rows | Sort-Object Avg)) {
         if ($r.Avg -lt 0) { $lines += ("{0,-18} {1,-38} 无响应 [{2}]" -f $r.Name, $r.Host, $r.Mode) }
-        else { $lines += ("{0,-18} {1,-38} 平均 {2} ms ({3}) [{4}]" -f $r.Name, $r.Host, $r.Avg, $(if($r.Mode -eq 'ICMP'){"$($r.Ok)/$Count 通"}else{"连通"}), $r.Mode) }
+        else { $lines += ("{0,-18} {1,-38} 平均 {2} ms ({3}) [{4}]" -f $r.Name, $r.Host, $r.Avg, $(if ($r.Mode -eq 'ICMP') { "$($r.Ok)/$Count 通" } else { "连通" }), $r.Mode) }
     }
     return ($lines -join "`n")
 }
@@ -363,16 +382,142 @@ function EA-ApplyTcp {
 
 
 # ---------- 一键开启加速（合规边界：本机调优 + 已授权隧道，不代理、不绕网） ----------
+
+function EA-GetAccelStatePath {
+    return (Join-Path $script:Root 'logs\accel-state.json')
+}
+
+function EA-GetAccelStatus {
+    $path = EA-GetAccelStatePath
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { return (EA-ReadJson -Path $path -Default $null) } catch { return $null }
+}
+
+function EA-WriteAccelStatus {
+    param(
+        [bool]$Enabled,
+        [double]$Before = -1,
+        [double]$After = -1,
+        [int]$Targets = 0,
+        [int]$DnsOk = 0
+    )
+    $state = [ordered]@{
+        enabled   = $Enabled
+        time      = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        targets   = $Targets
+        dnsWarmed = $DnsOk
+        beforeMs  = $Before
+        afterMs   = $After
+    }
+    $path = EA-GetAccelStatePath
+    $dir = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
+    [System.IO.File]::WriteAllText($path, ($state | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    return $state
+}
+
+function EA-SampleHosts {
+    # 每个分组取首个目标做对比样本，最多 6 个，避免加速流程被拖慢。
+    $cfg = EA-GetNetworkCfg
+    $targets = @($cfg.targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true })
+    $picked = @(); $groups = @()
+    foreach ($t in $targets) {
+        $g = if ($t.group) { [string]$t.group } else { 'other' }
+        if ($groups -notcontains $g) { $groups += $g; $picked += [string]$t.host }
+        if ($picked.Count -ge 6) { break }
+    }
+    if ($picked.Count -eq 0 -and $targets.Count -gt 0) { $picked = @([string]$targets[0].host) }
+    return $picked
+}
+
+function EA-MeasureSampleLatency {
+    param([string[]]$Hosts, [int]$Count = 2, [int]$TimeoutMs = 1200)
+    if (-not $Hosts -or $Hosts.Count -eq 0) { return -1 }
+    $tasks = @()
+    foreach ($h in $Hosts) {
+        for ($i = 0; $i -lt $Count; $i++) {
+            try {
+                $p = New-Object System.Net.NetworkInformation.Ping
+                $tasks += $p.SendPingAsync([string]$h, $TimeoutMs)
+            } catch { }
+        }
+    }
+    if ($tasks.Count -eq 0) { return -1 }
+    $vals = @()
+    foreach ($task in $tasks) {
+        try {
+            $r = $task.GetAwaiter().GetResult()
+            if ($r.Status -eq 'Success') { $vals += [long]$r.RoundtripTime }
+        } catch { }
+    }
+    if ($vals.Count -eq 0) { return -1 }
+    return [math]::Round((($vals | Measure-Object -Average).Average), 1)
+}
+
+function EA-DnsWarmupCore {
+    # 只对清单内目标做本机解析预热，纯本机缓存，不改系统 DNS、不代理、不绕网。
+    $cfg = EA-GetNetworkCfg
+    $hosts = @($cfg.targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true } | ForEach-Object { [string]$_.host } | Sort-Object -Unique)
+    $ok = 0; $fail = 0
+    if ($hosts.Count -gt 0) {
+        $pending = @()
+        foreach ($h in $hosts) {
+            try { $pending += [pscustomobject]@{ Host = $h; Async = [Net.Dns]::BeginGetHostAddresses($h, $null, $null) } }
+            catch { $fail++ }
+        }
+        foreach ($p in $pending) {
+            try {
+                $ips = [Net.Dns]::EndGetHostAddresses($p.Async)
+                if ($ips -and $ips.Count -gt 0) { $ok++ } else { $fail++ }
+            } catch { $fail++ }
+        }
+    }
+    return [pscustomobject]@{ Ok = $ok; Fail = $fail; Total = $hosts.Count }
+}
+
+function EA-DnsWarmup {
+    $r = EA-DnsWarmupCore
+    if ($r.Total -eq 0) { return 'DNS 预热：无目标域名。' }
+    return ("DNS 预热：{0}/{1} 个域名已写入本机解析缓存，{2} 个失败（不影响其他目标）。" -f $r.Ok, $r.Total, $r.Fail)
+}
+
+function EA-RestoreTcp {
+    $principal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    if (-not $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { throw '需要管理员权限。' }
+    $a = EA-RunNetshCapture -NetshArgs @('interface', 'tcp', 'set', 'global', 'autotuninglevel=normal')
+    $b = EA-RunNetshCapture -NetshArgs @('interface', 'tcp', 'set', 'global', 'ecncapability=enabled')
+    EA-WriteAudit -Action 'RESTORE_TCP' -Detail 'autotuning=normal; ecn=enabled'
+    return ("已恢复 TCP 默认参数。`n{0}`n{1}" -f $a, $b)
+}
+
 function EA-FlushDnsCache {
     try { $null = (& ipconfig /flushdns 2>&1); return '已刷新本机 DNS 解析缓存。' }
     catch { return ("[提示] DNS 缓存刷新失败: " + $_.Exception.Message) }
 }
 
 function EA-StartAcceleration {
-    $lines = @('=== 开启加速（本机调优 + 已授权隧道） ===', '边界：不代理、不绕网；仅改本机 TCP 参数并连接你已授权的内网。')
+    $lines = @(
+        '=== 开启加速（v1.6 并发引擎：DNS 预热 + 本机调优 + 已授权隧道） ===',
+        '边界：不代理、不绕网；仅预热本机解析、调优本机 TCP，并连接你已授权的内网。'
+    )
+
+    # 1) 加速前基线（并发抽样，失败不阻断加速）
+    $sampleHosts = @(EA-SampleHosts)
+    $before = EA-MeasureSampleLatency -Hosts $sampleHosts -Count 2
+    if ($before -ge 0) { $lines += ("加速前基线：抽样 {0} 个目标，平均 {1} ms" -f $sampleHosts.Count, $before) }
+    else { $lines += '加速前基线：抽样目标无 ICMP 响应，跳过对比。' }
+
+    # 2) DNS 预热：无需管理员，纯本机缓存，是本次加速最直接的收益
+    $lines += ''
+    $warm = EA-DnsWarmupCore
+    if ($warm.Total -eq 0) { $lines += 'DNS 预热：无目标域名。' }
+    else { $lines += ("DNS 预热：{0}/{1} 个域名已写入本机解析缓存，{2} 个失败。" -f $warm.Ok, $warm.Total, $warm.Fail) }
+
+    # 3) 本机 TCP 调优：需管理员；失败不影响上面的预热和下面的隧道
     try { $lines += ''; $lines += (EA-ApplyTcp) }
-    catch { $lines += "[提示] TCP 调优未应用: $($_.Exception.Message)（以管理员身份运行可开启）" }
-    $lines += (EA-FlushDnsCache)
+    catch { $lines += "[提示] 系统级 TCP 调优未应用: $($_.Exception.Message)（DNS 预热与授权隧道不受影响）" }
+
+    # 4) 已授权隧道（无授权则跳过，绝不擅连）
     $ts = @(EA-GetTunnels | Where-Object { $_.authorized -eq $true })
     if ($ts.Count -eq 0) {
         $lines += '已授权隧道 0 条，跳过内网连接。'
@@ -383,7 +528,24 @@ function EA-StartAcceleration {
             catch { $lines += "[提示] $tn 连接失败: $($_.Exception.Message)" }
         }
     }
-    EA-WriteAudit -Action 'START_ACCELERATION' -Detail ("tcpTuning=yes; tunnels=$($ts.Count)")
+
+    # 5) 加速后复测 + 量化对比
+    $after = EA-MeasureSampleLatency -Hosts $sampleHosts -Count 2
+    $lines += ''
+    if ($before -ge 0 -and $after -ge 0) {
+        $delta = [math]::Round(($before - $after), 1)
+        $pct = if ($before -gt 0) { [math]::Round(([math]::Abs($delta) / $before) * 100, 1) } else { 0 }
+        $trend = if ($delta -gt 0) { '改善' } elseif ($delta -lt 0) { '升高' } else { '持平' }
+        $lines += ("加速后复测：平均 {0} ms（基线 {1} ms，{2} {3} ms / {4}%）" -f $after, $before, $trend, [math]::Abs($delta), $pct)
+    } elseif ($after -ge 0) {
+        $lines += ("加速后复测：平均 {0} ms（无有效基线，仅供参考）" -f $after)
+    } else {
+        $lines += '加速后复测：抽样目标无 ICMP 响应。'
+    }
+    $lines += '说明：延迟受网络波动影响，单次对比仅供参考；DNS 预热收益主要体现在后续访问。'
+
+    EA-WriteAccelStatus -Enabled $true -Before $before -After $after -Targets $sampleHosts.Count -DnsOk $warm.Ok | Out-Null
+    EA-WriteAudit -Action 'START_ACCELERATION' -Detail ("before=$before; after=$after; warm=$($warm.Ok)/$($warm.Total); tunnels=$($ts.Count)")
     $lines += '加速已开启。点「关闭加速」可断开本次连接的隧道。'
     return ($lines -join "`n")
 }
@@ -401,8 +563,10 @@ function EA-StopAcceleration {
         }
     }
     $lines += (EA-FlushDnsCache)
-    $lines += '本机 TCP 调优参数保留；如需恢复默认，以管理员运行: netsh interface tcp set global autotuninglevel=normal'
+    $lines += '本机 TCP 调优参数保留；如需恢复默认，以管理员运行 EA-RestoreTcp 或 netsh interface tcp set global autotuninglevel=normal'
+    EA-WriteAccelStatus -Enabled $false | Out-Null
     EA-WriteAudit -Action 'STOP_ACCELERATION' -Detail ("tunnels=$($ts.Count)")
+    $lines += '加速已关闭。'
     return ($lines -join "`n")
 }
 
