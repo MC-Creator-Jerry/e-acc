@@ -579,6 +579,7 @@ $btnAdvice = New-Button 'TCP建议' 830 16 78
 $btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
 $btnApply = New-Button '应用TCP调优' 560 60 140
 $btnLog = New-Button '诊断记录' 710 60 120
+$btnRestore = New-Button '恢复TCP默认' 840 60 100
 $btnAccel = New-Button '开启加速' 390 104 140 $true
 $btnWall = New-Button '网络限制检测' 540 104 140
 $btnTrace = New-Button '路由追踪' 20 148 110
@@ -587,8 +588,8 @@ $btnDnsBm = New-Button 'DNS基准' 260 148 110
 $btnConns = New-Button '本机连接' 380 148 110
 $btnExport = New-Button '导出报告' 500 148 110 $true
 $hintMore = New-Label '对标同类工具：路由追踪/丢包抖动/DNS基准/连接表/报告导出，全部只读' 620 152 300
-$hintAccel = New-Label '加速=本机调优+已授权隧道；检测=只读探测，不绕过限制' 690 108 250
-foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnAccel,$btnWall,$btnTrace,$btnStats,$btnDnsBm,$btnConns,$btnExport)) { $cardLink.Controls.Add($b) }
+$hintAccel = New-Label '加速=DNS预热+本机调优+授权隧道；检测=只读探测，不绕过限制' 690 108 250
+foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnRestore,$btnAccel,$btnWall,$btnTrace,$btnStats,$btnDnsBm,$btnConns,$btnExport)) { $cardLink.Controls.Add($b) }
 $cardLink.Controls.Add($hintAccel)
 $cardLink.Controls.Add($hintMore)
 $script:outLink = New-OutputBox $tabLink 20 282 920 334
@@ -637,6 +638,19 @@ $btnApply.Add_Click({
 })
 
 $script:accOn = $false
+function Update-AccelHint {
+    $fallback = '加速=DNS预热+本机调优+授权隧道；检测=只读探测，不绕过限制'
+    try {
+        $st = EA-GetAccelStatus
+        if ($script:accOn -and $st -and $st.enabled) {
+            $hintAccel.Text = ("已加速 · 预热 {0} 域名 · {1} ms · {2}" -f $st.dnsWarmed, $st.afterMs, $st.time)
+        } elseif ($st -and -not $st.enabled) {
+            $hintAccel.Text = ("上次加速已关闭（{0}）" -f $st.time)
+        } else {
+            $hintAccel.Text = $fallback
+        }
+    } catch { $hintAccel.Text = $fallback }
+}
 function Invoke-AccelToggle {
     if ($script:accOn) {
         try { Append-Text $script:outLink (EA-StopAcceleration) $UI_WARN }
@@ -651,7 +665,15 @@ function Invoke-AccelToggle {
     $btnAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '开启加速' })
     $btnQuickAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '一键开启加速' })
     try { $trayAccel.Text = $(if ($script:accOn) { '关闭加速' } else { '一键开启加速' }) } catch { }
+    Update-AccelHint
 }
+$btnRestore.Add_Click({
+    $r = [System.Windows.Forms.MessageBox]::Show('将把本机 TCP 全局参数恢复为系统默认（autotuning=normal, ECN=enabled），需要管理员权限。继续？', '恢复确认', 'YesNo', 'Warning')
+    if ($r -eq 'Yes') {
+        try { Append-Text $script:outLink (EA-RestoreTcp) }
+        catch { Show-Error $script:outLink $_ }
+    }
+})
 $btnAccel.Add_Click({ Invoke-AccelToggle })
 $btnQuickAccel.Add_Click({ Invoke-AccelToggle })
 
