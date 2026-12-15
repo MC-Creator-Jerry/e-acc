@@ -42,7 +42,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.5.0') '版本文件读取'
+Assert-True ($vf.version -eq '1.6.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -115,4 +115,28 @@ Assert-True (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\assets\e-acc-ic
 Assert-True (Test-Path -LiteralPath (Join-Path $PSScriptRoot '..\assets\e-acc-wordmark.svg')) '主标 SVG 资源存在'
 Assert-True ((Get-Item (Join-Path $PSScriptRoot '..\e-acc.ico')).Length -gt 20000) '程序图标已换成新版'
 
+# v1.6.0 新增：并发诊断 / DNS 预热 / 加速量化对比 / 状态持久化 / TCP 恢复
+Assert-True ((Get-Command EA-DiagnoseAll -ErrorAction SilentlyContinue) -ne $null) '并发诊断函数存在'
+Assert-True ((Get-Command EA-DnsWarmup -ErrorAction SilentlyContinue) -ne $null) 'DNS 预热函数存在'
+Assert-True ((Get-Command EA-MeasureSampleLatency -ErrorAction SilentlyContinue) -ne $null) '延迟采样函数存在'
+Assert-True ((Get-Command EA-GetAccelStatus -ErrorAction SilentlyContinue) -ne $null) '加速状态读取函数存在'
+Assert-True ((Get-Command EA-RestoreTcp -ErrorAction SilentlyContinue) -ne $null) 'TCP 默认恢复函数存在'
+$warmOut = EA-DnsWarmup
+Assert-True ($warmOut -match 'DNS 预热') 'DNS 预热可运行（本机缓存，不改系统 DNS）'
+$sample = EA-MeasureSampleLatency -Hosts @('ak.hypergryph.com') -Count 1
+Assert-True ($sample -ge -1) '延迟采样返回数值'
+$diagFast = EA-DiagnoseAll -Count 1
+Assert-True ($diagFast -match '并发') '诊断已切换为并发引擎'
+$accState = EA-GetAccelStatus
+Assert-True ($null -ne $accState) '加速状态文件可读取'
+Assert-True ($null -ne $accState.PSObject.Properties['dnsWarmed']) '加速状态含预热域名数'
+Assert-True ($null -ne $accState.PSObject.Properties['beforeMs']) '加速状态含加速前基线'
+Assert-True ($null -ne $accState.PSObject.Properties['afterMs']) '加速状态含加速后复测'
+$mainV16 = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\e-acc.ps1') -Raw -Encoding UTF8
+Assert-True ($mainV16 -match 'EA-RestoreTcp') '主程序含 TCP 恢复入口'
+Assert-True ($mainV16 -match 'Update-AccelHint') '主程序含加速效果状态显示'
+$accV16 = EA-StartAcceleration
+Assert-True ($accV16 -match '加速后复测') '加速流程输出前后量化对比'
+Assert-True ($accV16 -match 'DNS 预热') '加速流程包含 DNS 预热'
+Assert-True ($accV16 -match '不代理') '加速流程守住不代理红线'
 Write-Host 'ALL TESTS PASSED'
