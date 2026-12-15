@@ -4,5 +4,7 @@
   "releaseAsset": "e-acc.zip",
   "checkOnStart": true,
   "launcherDir": "E:/desktop_fast/awa",
-  "launcherName": "e-acc"
+  "launcherName": "e-acc",
+  "setupAsset": "e-acc-setup.exe",
+  "updated": "2026-12-15"
 }
