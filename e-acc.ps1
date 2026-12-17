@@ -21,11 +21,13 @@ if ($Command) {
             'deep'    { Write-CliOut (EA-DeepProbe -Target $Target) }
             'trend'   { Write-CliOut (EA-LatencyTrend -Target $Target) }
             'loss'    { Write-CliOut (EA-LossTimeline -Target $Target) }
+            'score'   { Write-CliOut (EA-FormatLinkScore (EA-LinkScore -Target $Target -Count $Count)) }
+            'recommend' { Write-CliOut (EA-RecommendTargets -Count $Count -Group $Group) }
             'report'  {
                 $r = EA-ExportReport -OutDir $cliLogDir -Format $Format
                 Write-CliOut $r
             }
-            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/report") }
+            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/report") }
         }
     } catch { Write-CliOut ("[错误] " + $_.Exception.Message) }
     exit 0
@@ -881,9 +883,11 @@ $btnAlertSet = New-Button '告警阈值' 448 60 110
 $btnAlertTest = New-Button '阈值测试' 566 60 110
 $btnAddTgt = New-Button '添加目标' 684 60 110
 $btnDelTgt = New-Button '删除目标' 802 60 100
-$btnCheckCli = New-Button '命令行用法' 330 104 110
-$hintPro = New-Label '所有结果可右键复制。逐跳 ICMP 受限时显示「ICMP受限」不代表链路故障。' 450 108 480
-foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnCheckCli)) { $cardPro.Controls.Add($b) }
+$btnScore = New-Button '链路评分' 330 104 110
+$btnRecommend = New-Button '智能选点' 448 104 110 $true
+$btnCheckCli = New-Button '命令行用法' 566 104 110
+$hintPro = New-Label '评分为本地只读计算，不转发流量。逐跳 ICMP 受限不代表链路故障。' 684 108 260
+foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnScore,$btnRecommend,$btnCheckCli)) { $cardPro.Controls.Add($b) }
 $cardPro.Controls.Add($hintPro)
 $script:outPro = New-OutputBox $tabPro 20 236 920 380
 New-BrandFooter $tabPro | Out-Null
@@ -992,6 +996,18 @@ $btnDelTgt.Add_Click({
         foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
         if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
     } catch { Show-Error $script:outPro $_ }
+})
+$btnScore.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在对 $t 做多维评分（约 2 秒，只读）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-FormatLinkScore (EA-LinkScore -Target $t -Count 10)) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnRecommend.Add_Click({
+    Append-Text $script:outPro '正在对诊断目标做只读采样并排序（约数秒，不转发流量）...' $UI_WARN
+    try { Append-Text $script:outPro (EA-RecommendTargets -Count 6 -Samples 6) }
+    catch { Show-Error $script:outPro $_ }
 })
 $btnCheckCli.Add_Click({
     $exe = Join-Path $script:Root 'e-acc.ps1'
