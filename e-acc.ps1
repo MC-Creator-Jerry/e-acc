@@ -621,7 +621,7 @@ $btnStatus.Add_Click({
 
 # ===== Tab 2: 链路优化 =====
 $tabLink = New-Tab '链路优化'
-$tabLink.Controls.Add((New-SectionTitle '鹰角全站链路诊断' 20 16))
+$tabLink.Controls.Add((New-SectionTitle '全站链路诊断（鹰角优先）' 20 16))
 $tabLink.Controls.Add((New-Label '只读探测（ICMP/TCP/DNS/MTU），不碰对方服务器。公开站点不需授权。' 20 42 900))
 
 $cardLink = New-Card 20 72 920 196
@@ -637,7 +637,7 @@ $btnPort = New-Button '测端口' 500 16 100
 $btnDns = New-Button '优选DNS' 610 16 100
 $btnMtu = New-Button '探测MTU' 720 16 100
 $btnAdvice = New-Button 'TCP建议' 830 16 78
-$btnAll = New-Button '鹰角全站诊断' 390 60 160 $true
+$btnAll = New-Button '全站诊断（鹰角优先）' 390 60 160 $true
 $btnApply = New-Button '应用TCP调优' 560 60 140
 $btnLog = New-Button '诊断记录' 710 60 120
 $btnRestore = New-Button '恢复TCP默认' 840 60 100
@@ -674,7 +674,7 @@ $btnPort.Add_Click({
     catch { Show-Error $script:outLink $_ }
 })
 $btnAll.Add_Click({
-    Append-Text $script:outLink '正在诊断鹰角全站，请稍候...' $UI_WARN
+    Append-Text $script:outLink '正在全站诊断（鹰角优先），请稍候...' $UI_WARN
     try { Append-Text $script:outLink (EA-DiagnoseAll -Count 3) }
     catch { Show-Error $script:outLink $_ }
 })
