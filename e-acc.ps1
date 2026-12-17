@@ -1,4 +1,35 @@
 ﻿#requires -Version 5.1
+param([string]$Command = '', [string]$Target = '', [int]$Count = 3, [string]$Group = '', [string]$Format = 'html')
+
+# ===== P6 命令行无人值守模式：不加载 WinForms、不开窗口、不进单实例 =====
+if ($Command) {
+    $ErrorActionPreference = 'Stop'
+    . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
+    . (Join-Path $PSScriptRoot 'modules\e-acc-pro.ps1')
+    $cliLogDir = Join-Path $script:Root 'logs'
+    if (-not (Test-Path -LiteralPath $cliLogDir)) { New-Item -ItemType Directory -Path $cliLogDir -Force | Out-Null }
+    function Write-CliOut { param([string]$S)
+        [Console]::Out.WriteLine($S)
+        try { Add-Content -LiteralPath (Join-Path $cliLogDir 'cli.log') -Value ("{0}`t{1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $S) -Encoding UTF8 } catch { }
+    }
+    try {
+        switch ($Command.ToLower()) {
+            'checkup' { Write-CliOut (EA-NetworkCheckup) }
+            'diag'    { Write-CliOut (EA-DiagnoseAll -Count $Count) }
+            'group'   { Write-CliOut (EA-DiagGroup -Group $Group -Count $Count) }
+            'hops'    { Write-CliOut (EA-TraceHops -Target $Target) }
+            'deep'    { Write-CliOut (EA-DeepProbe -Target $Target) }
+            'trend'   { Write-CliOut (EA-LatencyTrend -Target $Target) }
+            'loss'    { Write-CliOut (EA-LossTimeline -Target $Target) }
+            'report'  {
+                $r = EA-ExportReport -OutDir $cliLogDir -Format $Format
+                Write-CliOut $r
+            }
+            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/report") }
+        }
+    } catch { Write-CliOut ("[错误] " + $_.Exception.Message) }
+    exit 0
+}
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 # 视觉样式 + 高分屏清晰渲染：关闭 DPI 虚拟化，避免界面被系统拉伸发虚
@@ -18,6 +49,7 @@ public static class EAccDpi {
 . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-appscan.ps1')
+. (Join-Path $PSScriptRoot 'modules\e-acc-pro.ps1')
 
 # ===== 单实例：任务栏只保留一个 e-acc 图标 =====
 $script:singletonCreated = $false
@@ -826,6 +858,161 @@ $btnSave.Add_Click({
     }
 })
 
+# ===== Tab 4: 高级诊断（对标 WinMTR / PingPlotter / GRC / NetSetMan） =====
+$tabPro = New-Tab '高级诊断'
+$tabPro.Controls.Add((New-SectionTitle '深度诊断工具集' 20 16))
+$tabPro.Controls.Add((New-Label '逐跳丢包 / 延迟趋势 / 一键体检 / 分组诊断 / 阈值告警，全部只读，不碰对方服务器。' 20 42 900))
+
+$cardPro = New-Card 20 72 920 150
+$tabPro.Controls.Add($cardPro)
+$script:cmbProTargets = New-Object System.Windows.Forms.ComboBox
+$script:cmbProTargets.Location = New-Object System.Drawing.Point(16, 18)
+$script:cmbProTargets.Size = New-Object System.Drawing.Size(300, 32)
+$script:cmbProTargets.DropDownStyle = 'DropDownList'
+$script:cmbProTargets.Font = $FONT_UI
+$cardPro.Controls.Add($script:cmbProTargets)
+$btnHops = New-Button '逐跳丢包' 330 16 110 $true
+$btnDeep = New-Button '深度探测' 448 16 110
+$btnTrend = New-Button '延迟趋势' 566 16 110
+$btnLoss = New-Button '丢包分布' 684 16 110
+$btnCheckup = New-Button '一键体检' 802 16 100 $true
+$btnGroupDiag = New-Button '分组诊断' 330 60 110
+$btnAlertSet = New-Button '告警阈值' 448 60 110
+$btnAlertTest = New-Button '阈值测试' 566 60 110
+$btnAddTgt = New-Button '添加目标' 684 60 110
+$btnDelTgt = New-Button '删除目标' 802 60 100
+$btnCheckCli = New-Button '命令行用法' 330 104 110
+$hintPro = New-Label '所有结果可右键复制。逐跳 ICMP 受限时显示「ICMP受限」不代表链路故障。' 450 108 480
+foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnCheckCli)) { $cardPro.Controls.Add($b) }
+$cardPro.Controls.Add($hintPro)
+$script:outPro = New-OutputBox $tabPro 20 236 920 380
+New-BrandFooter $tabPro | Out-Null
+
+function Get-SelectedProTarget {
+    if ($script:cmbProTargets.SelectedItem) { return [string]$script:cmbProTargets.SelectedItem }
+    return $null
+}
+function Refresh-ProTargets {
+    $script:cmbProTargets.Items.Clear()
+    foreach ($tg in @(EA-DiagTargets)) { $script:cmbProTargets.Items.Add($tg.host) | Out-Null }
+    if ($script:cmbProTargets.Items.Count -gt 0) { $script:cmbProTargets.SelectedIndex = 0 }
+}
+$btnHops.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在逐跳探测 $t（每跳多次，稍候）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-TraceHops -Target $t) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnDeep.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在深度探测 $t（约 10 秒）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-DeepProbe -Target $t) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnTrend.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在采样延迟趋势 $t（约 6 秒）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-LatencyTrend -Target $t) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnLoss.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在采样丢包分布 $t（约 5 秒）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-LossTimeline -Target $t) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnCheckup.Add_Click({
+    Append-Text $script:outPro '正在一键体检（只读，约 8 秒）...' $UI_WARN
+    try { Append-Text $script:outPro (EA-NetworkCheckup) $UI_GREEN }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnGroupDiag.Add_Click({
+    $cfg = EA-GetNetworkCfgSafe
+    $groups = @($cfg.targets | ForEach-Object { [string]$_.group } | Where-Object { $_ } | Sort-Object -Unique)
+    if ($groups.Count -eq 0) { Append-Text $script:outPro '未找到分组。' $UI_WARN; return }
+    $g = $groups[0]
+    if ($groups.Count -gt 1) {
+        $joined = $groups -join ', '
+        $pick = [System.Windows.Forms.Interaction]::InputBox('输入分组名（可选）：' + $joined, '分组诊断', $g)
+        if ($pick) { $g = $pick }
+    }
+    Append-Text $script:outPro ("正在批量诊断分组 [$g]...") $UI_WARN
+    try { Append-Text $script:outPro (EA-DiagGroup -Group $g) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnAlertSet.Add_Click({
+    $s = EA-GetAlertSettings
+    $ans = [System.Windows.Forms.Interaction]::InputBox("输入 延迟阈值ms,丢包阈值%（当前 $($s.alertLatencyMs),$($s.alertLossPct)）", '告警阈值', "$($s.alertLatencyMs),$($s.alertLossPct)")
+    if (-not $ans) { return }
+    $parts = $ans.Split(',')
+    if ($parts.Count -ne 2) { Append-Text $script:outPro '格式应为：延迟ms,丢包%' $UI_WARN; return }
+    try {
+        $r = EA-SetAlertSettings -AlertLatencyMs ([int]$parts[0]) -AlertLossPct ([double]$parts[1])
+        Append-Text $script:outPro $r $UI_GREEN
+    } catch { Show-Error $script:outPro $_ }
+})
+$btnAlertTest.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    $p = EA-ProbePing -HostName $t -TimeoutMs 1200
+    $lat = if ($p.Ok) { [double]$p.Ms } else { -1 }
+    $loss = if ($p.Ok) { 0 } else { 100 }
+    try { Append-Text $script:outPro (EA-CheckAlerts -Target $t -LatencyMs $lat -LossPct $loss) }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnAddTgt.Add_Click({
+    $ans = [System.Windows.Forms.Interaction]::InputBox('输入 名称,域名,端口,分组（如：我的服务,example.com,443,自定义）', '添加只读诊断目标', '')
+    if (-not $ans) { return }
+    $parts = $ans.Split(',')
+    if ($parts.Count -lt 2) { Append-Text $script:outPro '格式应为：名称,域名,端口,分组' $UI_WARN; return }
+    $port = 443; $grp = '自定义'
+    if ($parts.Count -ge 3) { $port = [int]$parts[2] }
+    if ($parts.Count -ge 4) { $grp = $parts[3].Trim() }
+    try {
+        $r = EA-AddCustomTarget -Name $parts[0].Trim() -HostName $parts[1].Trim() -Port $port -Group $grp
+        Append-Text $script:outPro $r $UI_GREEN
+        Refresh-ProTargets
+        $script:cmbTargets.Items.Clear()
+        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
+        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+    } catch { Show-Error $script:outPro $_ }
+})
+$btnDelTgt.Add_Click({
+    $ans = [System.Windows.Forms.Interaction]::InputBox('输入要删除的自定义目标域名（内置目标不可删）', '删除目标', '')
+    if (-not $ans) { return }
+    try {
+        $r = EA-RemoveCustomTarget -HostName $ans.Trim()
+        Append-Text $script:outPro $r $UI_GREEN
+        Refresh-ProTargets
+        $script:cmbTargets.Items.Clear()
+        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
+        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+    } catch { Show-Error $script:outPro $_ }
+})
+$btnCheckCli.Add_Click({
+    $exe = Join-Path $script:Root 'e-acc.ps1'
+    $txt = @(
+        '命令行无人值守模式（供定时任务调用，不弹窗、不进托盘）：',
+        '',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command checkup',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command diag -Count 3',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command group -Group 鹰角网络',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command hops -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command deep -Target www.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command trend -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command report -Format html',
+        '',
+        '可用命令: checkup / diag / group / hops / deep / trend / loss / report',
+        '输出同时写入 logs\\cli.log 与 logs\\*.log，方便定时任务留痕。'
+    ) -join "`n"
+    Append-Text $script:outPro $txt
+})
+
+
 # 底部状态栏
 $status = New-Object System.Windows.Forms.Panel
 $status.Dock = 'Bottom'
@@ -851,6 +1038,7 @@ $tabs.BringToFront()
 
 Refresh-TunnelList
 foreach ($t in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($t.host) | Out-Null }
+Refresh-ProTargets
 if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
 foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null }
 if ($script:cmbSites.Items.Count -gt 0) { $script:cmbSites.SelectedIndex = 0 }
