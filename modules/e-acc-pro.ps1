@@ -323,3 +323,90 @@ function EA-CheckAlerts {
     EA-WriteAudit -Action 'ALERT' -Detail $msg | Out-Null
     return $msg
 }
+
+
+# ---------- P7 多维链路评分与智能选点（对标竞品"智能链路优化"，纯本地只读，不转发流量） ----------
+function EA-ScoreLatency {
+    param([double]$Ms)
+    if ($Ms -lt 0) { return 0 }
+    if ($Ms -le 20) { return 100 }
+    if ($Ms -le 100) { return [math]::Round(100 - (($Ms - 20) / 80) * 40) }
+    if ($Ms -le 200) { return [math]::Round(60 - (($Ms - 100) / 100) * 30) }
+    if ($Ms -le 400) { return [math]::Round(30 - (($Ms - 200) / 200) * 30) }
+    return 0
+}
+function EA-ScoreJitter {
+    param([double]$Ms)
+    if ($Ms -lt 0) { return 0 }
+    $v = [math]::Round(100 - ($Ms / 100) * 100)
+    if ($v -lt 0) { $v = 0 }; if ($v -gt 100) { $v = 100 }
+    return $v
+}
+function EA-ScoreLoss {
+    param([double]$Pct)
+    if ($Pct -le 0) { return 100 }
+    $v = [math]::Round(100 - ($Pct / 20) * 100)
+    if ($v -lt 0) { $v = 0 }; if ($v -gt 100) { $v = 100 }
+    return $v
+}
+function EA-LinkScore {
+    param([string]$Target, [int]$Count = 10, [int]$IntervalMs = 150)
+    EA-AssertDiag -HostName $Target | Out-Null
+    $ping = New-Object System.Net.NetworkInformation.Ping
+    $samples = @(); $lost = 0
+    for ($i = 0; $i -lt $Count; $i++) {
+        try {
+            $r = $ping.Send($Target, 1500)
+            if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime } else { $lost++ }
+        } catch { $lost++ }
+        if ($i -lt $Count - 1) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    if ($samples.Count -eq 0) {
+        return [pscustomobject]@{ Target=$Target; Score=0; Grade='D'; AvgMs=-1; JitterMs=-1; LossPct=100; Advice='全部丢包，主机不可达；仅诊断，不做转发' }
+    }
+    $avg = [math]::Round((($samples | Measure-Object -Average).Average), 1)
+    $jitter = 0
+    for ($i = 1; $i -lt $samples.Count; $i++) { $jitter += [math]::Abs($samples[$i] - $samples[$i-1]) }
+    if ($samples.Count -gt 1) { $jitter = [math]::Round($jitter / ($samples.Count - 1), 1) }
+    $lossPct = [math]::Round(($lost / $Count) * 100, 1)
+    $sLat = EA-ScoreLatency -Ms $avg
+    $sJit = EA-ScoreJitter -Ms $jitter
+    $sLoss = EA-ScoreLoss -Pct $lossPct
+    $score = [math]::Round($sLat * 0.5 + $sJit * 0.2 + $sLoss * 0.3)
+    $grade = if ($score -ge 85) { 'A' } elseif ($score -ge 70) { 'B' } elseif ($score -ge 50) { 'C' } else { 'D' }
+    $advice = switch ($grade) {
+        'A' { '链路优秀，无需调整' }
+        'B' { '链路良好，可保持' }
+        'C' { '延迟/抖动偏高，建议换用更近节点或错峰（只读建议，不改设置）' }
+        'D' { '链路较差，建议排查本地网络或联系授权方（不做代理绕行）' }
+    }
+    return [pscustomobject]@{ Target=$Target; Score=$score; Grade=$grade; AvgMs=$avg; JitterMs=$jitter; LossPct=$lossPct; Advice=$advice }
+}
+function EA-FormatLinkScore {
+    param($S)
+    return ("[{0}] {1}  评分 {2}/100 ({3})  延迟 {4} ms · 抖动 {5} ms · 丢包 {6}%`n     建议：{7}" -f $S.Grade, $S.Target, $S.Score, $S.Grade, $S.AvgMs, $S.JitterMs, $S.LossPct, $S.Advice)
+}
+function EA-RecommendTargets {
+    param([int]$Count = 6, [int]$Samples = 6, [string]$Group = '')
+    $cfg = EA-GetNetworkCfg
+    $targets = @($cfg.targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true })
+    if ($Group) { $targets = @($targets | Where-Object { [string]$_.group -eq $Group }) }
+    $targets = @($targets | Select-Object -First $Count)
+    if ($targets.Count -eq 0) { return '无可推荐目标。' }
+    $rows = @()
+    foreach ($tg in $targets) {
+        try { $rows += EA-LinkScore -Target ([string]$tg.host) -Count $Samples -IntervalMs 100 } catch { }
+    }
+    $sorted = @($rows | Sort-Object -Property Score -Descending)
+    if ($sorted.Count -eq 0) { return '采样失败，无可用结果。' }
+    $lines = @("=== 智能选点报告（只读采样，按综合评分排序，不转发任何流量） ===")
+    $rank = 1
+    foreach ($r in $sorted) {
+        $lines += ("{0}. [{1}] {2}  评分 {3}/100  延迟 {4}ms · 抖动 {5}ms · 丢包 {6}%" -f $rank, $r.Grade, $r.Target, $r.Score, $r.AvgMs, $r.JitterMs, $r.LossPct)
+        $rank++
+    }
+    $best = $sorted[0]
+    $lines += ("`n推荐：{0}（评分 {1}，等级 {2}）—— {3}" -f $best.Target, $best.Score, $best.Grade, $best.Advice)
+    $lines += '说明：本报告仅对已授权/公开目标做只读探测，推荐结果用于诊断参考，不进行任何流量转发或代理。'
+    return ($lines -join "`n")
+}
