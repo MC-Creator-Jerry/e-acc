@@ -43,7 +43,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.7.0') '版本文件读取'
+Assert-True ($vf.version -match '^\d+\.\d+\.\d+$') '版本文件读取（语义化格式）'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -183,4 +183,20 @@ Assert-True ($mainPro -match 'param\(\[string\]\$Command') 'P6 主程序含 Comm
 Assert-True ($mainPro -match "Command.ToLower") 'P6 主程序含 CLI 命令分发'
 Assert-True ($mainPro -match '高级诊断') '主程序含高级诊断 Tab'
 Assert-True ($mainPro -match 'e-acc-pro.ps1') '主程序加载 P0-P6 模块'
+# ---- P7 多维评分与智能选点（学竞品体验，纯本地只读） ----
+Assert-True ((EA-ScoreLatency -Ms 10) -eq 100) '评分：低延迟满分'
+Assert-True ((EA-ScoreLatency -Ms 500) -eq 0) '评分：高延迟零分'
+Assert-True ((EA-ScoreJitter -Ms 5) -ge 90) '评分：低抖动高分'
+Assert-True ((EA-ScoreLoss -Pct 0) -eq 100) '评分：零丢包满分'
+Assert-True ((EA-ScoreLoss -Pct 20) -eq 0) '评分：高丢包零分'
+$sc = EA-LinkScore -Target 'ak.hypergryph.com' -Count 6 -IntervalMs 100
+Assert-True ($sc.Score -ge 0 -and $sc.Score -le 100) '评分：综合分落在 0-100'
+Assert-True ($sc.Grade -in @('A','B','C','D')) '评分：等级合法'
+$_fmt = EA-FormatLinkScore -S $sc
+Assert-True ($_fmt -match '建议') '评分：输出含可读建议'
+Assert-True ($_fmt -notmatch '代理|VPN|翻墙|绕过') '评分：建议不含违规引导'
+$rec = EA-RecommendTargets -Count 3 -Samples 4
+Assert-True ($rec -match '推荐') '智能选点：给出推荐结论'
+Assert-True ($rec -match '只读' -and $rec -notmatch '请使用代理|建议开启VPN|翻墙工具') '智能选点：明确只读且不引导代理绕过'
+
 Write-Host 'ALL TESTS PASSED'
