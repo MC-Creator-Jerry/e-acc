@@ -1,10 +1,10 @@
 {
-  "version": "1.6.1",
+  "version": "1.7.0",
   "repo": "MC-Creator-Jerry/e-acc",
   "releaseAsset": "e-acc.zip",
   "checkOnStart": true,
   "launcherDir": "E:/desktop_fast/awa",
   "launcherName": "e-acc",
   "setupAsset": "e-acc-setup.exe",
-  "updated": "2026-12-15"
+  "updated": "2026-12-17"
 }
