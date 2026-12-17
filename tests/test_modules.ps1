@@ -3,6 +3,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-core.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-appscan.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-pro.ps1')
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -42,7 +43,7 @@ Assert-True $threw3 '未授权隧道连接被拒绝（合规红线）'
 
 # 更新模块
 $vf = EA-GetVersionFile
-Assert-True ($vf.version -eq '1.6.1') '版本文件读取'
+Assert-True ($vf.version -eq '1.7.0') '版本文件读取'
 Assert-True ($vf.repo -eq 'MC-Creator-Jerry/e-acc') '更新仓库地址配置'
 Assert-True (EA-CompareVersion -A '1.0.1' -B '1.0.0') '版本号比较（新>旧）'
 Assert-True (-not (EA-CompareVersion -A '1.0.0' -B '1.0.1')) '版本号比较（旧不>新）'
@@ -139,4 +140,47 @@ $accV16 = EA-StartAcceleration
 Assert-True ($accV16 -match '加速后复测') '加速流程输出前后量化对比'
 Assert-True ($accV16 -match 'DNS 预热') '加速流程包含 DNS 预热'
 Assert-True ($accV16 -match '不代理') '加速流程守住不代理红线'
+# v1.7.0 P0-P6：对标竞品的只读诊断能力
+Assert-True ((Get-Command EA-TraceHops -ErrorAction SilentlyContinue) -ne $null) 'P0 逐跳丢包函数存在'
+Assert-True ((Get-Command EA-DeepProbe -ErrorAction SilentlyContinue) -ne $null) 'P0 深度探测函数存在'
+Assert-True ((Get-Command EA-LatencyTrend -ErrorAction SilentlyContinue) -ne $null) 'P1 延迟趋势函数存在'
+Assert-True ((Get-Command EA-LossTimeline -ErrorAction SilentlyContinue) -ne $null) 'P1 丢包分布函数存在'
+Assert-True ((Get-Command EA-NetworkCheckup -ErrorAction SilentlyContinue) -ne $null) 'P2 一键体检函数存在'
+Assert-True ((Get-Command EA-DiagGroup -ErrorAction SilentlyContinue) -ne $null) 'P3 分组诊断函数存在'
+Assert-True ((Get-Command EA-AddCustomTarget -ErrorAction SilentlyContinue) -ne $null) 'P3 添加目标函数存在'
+Assert-True ((Get-Command EA-RemoveCustomTarget -ErrorAction SilentlyContinue) -ne $null) 'P3 删除目标函数存在'
+Assert-True ((Get-Command EA-GetAlertSettings -ErrorAction SilentlyContinue) -ne $null) 'P4 告警读取函数存在'
+Assert-True ((Get-Command EA-SetAlertSettings -ErrorAction SilentlyContinue) -ne $null) 'P4 告警设置函数存在'
+Assert-True ((Get-Command EA-CheckAlerts -ErrorAction SilentlyContinue) -ne $null) 'P4 阈值检查函数存在'
+$hopsObj = EA-TraceHops -Target 'ak.hypergryph.com' -Probes 1 -MaxHops 3 -TimeoutMs 400 -AsObject
+Assert-True ($hopsObj.Count -ge 1 -and $null -ne $hopsObj[0].PSObject.Properties['LossPct']) 'P0 逐跳返回结构化丢包率'
+$trendObj = EA-LatencyTrend -Target 'ak.hypergryph.com' -Samples 2 -IntervalMs 50 -AsObject
+Assert-True ($trendObj.Count -eq 2) 'P1 趋势返回采样序列'
+$trendTxt = EA-LatencyTrend -Target 'ak.hypergryph.com' -Samples 2 -IntervalMs 50
+Assert-True ($trendTxt -match '走势') 'P1 趋势输出含走势图'
+$checkupTxt = EA-NetworkCheckup
+Assert-True ($checkupTxt -match '体检结论') 'P2 体检输出含结论'
+Assert-True ($checkupTxt -match '只读') 'P2 体检守住只读'
+Assert-True ($checkupTxt -match '\[DNS\]') 'P2 体检含 DNS 检查'
+Assert-True ($checkupTxt -match '\[链路\]') 'P2 体检含链路检查'
+$grpTxt = EA-DiagGroup -Group '鹰角网络' -Count 1
+Assert-True ($grpTxt -match '在线') 'P3 分组诊断可运行'
+$alertDef = EA-GetAlertSettings
+Assert-True ($null -ne $alertDef.PSObject.Properties['alertLatencyMs']) 'P4 默认告警阈值含延迟'
+Assert-True ($null -ne $alertDef.PSObject.Properties['alertLossPct']) 'P4 默认告警阈值含丢包'
+$alertHit = EA-CheckAlerts -Target 'x' -LatencyMs 9999 -LossPct 99
+Assert-True ($alertHit -match '告警') 'P4 超阈值触发告警'
+$alertOk = EA-CheckAlerts -Target 'x' -LatencyMs 1 -LossPct 0
+Assert-True ($alertOk -match '正常') 'P4 未超阈值显示正常'
+# 添加/删除自定义目标（只读清单，不改系统）
+$addTxt = EA-AddCustomTarget -Name '测试目标' -HostName 'test-example-acc.invalid' -Port 443 -Group '测试'
+Assert-True ($addTxt -match '已加入') 'P3 添加自定义目标成功'
+$delTxt = EA-RemoveCustomTarget -HostName 'test-example-acc.invalid'
+Assert-True ($delTxt -match '已移除') 'P3 删除自定义目标成功'
+# P6 命令行模式：主程序含 param 与 CLI 分发
+$mainPro = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\e-acc.ps1') -Raw -Encoding UTF8
+Assert-True ($mainPro -match 'param\(\[string\]\$Command') 'P6 主程序含 Command 参数'
+Assert-True ($mainPro -match "Command.ToLower") 'P6 主程序含 CLI 命令分发'
+Assert-True ($mainPro -match '高级诊断') '主程序含高级诊断 Tab'
+Assert-True ($mainPro -match 'e-acc-pro.ps1') '主程序加载 P0-P6 模块'
 Write-Host 'ALL TESTS PASSED'
