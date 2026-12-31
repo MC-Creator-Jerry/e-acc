@@ -1,6 +1,10 @@
 ﻿# e-acc
 
-本地 Windows 网络工具箱。三个模块，全部在本机运行，不代理外部流量。
+本地网络工具箱。全部在本机运行，不代理外部流量。
+
+> **⚠️ 平台警告：开发者仅使用 Win64 平台验证。**
+> Windows ARM64 与 macOS 构建均**未经实测**，仅提供构建产物供预览与试用；遇兼容问题请到 GitHub Issues 反馈。
+> Win64 主平台产物：`e-acc-setup.exe` / `e-acc.zip`；ARM64：`e-acc-setup-arm64.exe` / `e-acc-arm64.zip`；macOS：`e-acc-mac.zip`（原生 universal2 .app，纯 Python 3 实现）。
 
 GitHub 仓库：https://github.com/MC-Creator-Jerry/e-acc（公开，支持自动更新）。
 
@@ -69,6 +73,14 @@ e-acc/
 1. 内网连接：导入 .conf，连接/断开隧道，查看状态。连接必须先把 authorized 设为 true。
 2. 链路优化：选目标测延迟/端口，优选 DNS，探测 MTU，TCP 调优建议；「全站诊断（鹰角优先）」批量测全部域名（鹰角排最前）；「开启加速」一键做本机 TCP 调优 + DNS 缓存刷新 + 连接已授权隧道，再点一次可关闭；「网络限制检测」只读判断是否有出站阻断。
 3. 网站加速：选站点，生成 preconnect、缓存头、懒加载片段。
+
+## v1.8.0 变更（代码优化 · 多平台构建 · 对标竞品）
+- 品牌口径：每页底部「幻鹰重构」logo 点击跳 `https://phantalcon.pages.dev/`（新标签页），与全站一致；「锋刃奇点」保持纯图。
+- 平台警告：ARM64 / macOS 构建在界面顶部常驻黄色警告条；下载站与 Release 说明同步标注「开发者仅使用 Win64 平台，ARM/mac 未测试」。
+- 代码修复：无响应目标不再排在全站诊断结果最前；深度探测按配置端口执行；HTML 报告版本号不再写死 v1.4.0；TCP 调优前自动留快照；更新白名单补齐图标资源；CLI 帮助与命令同步。
+- 性能：链路评分与智能选点改为并发 ICMP 采样，超时不再串行累加；抽取公共评分与下拉框刷新函数。
+- 对标竞品新增：一键脱敏诊断包（对标 Cloudflare Diagnostics / WinMTR）、持续监测留证与阈值告警（对标 PingPlotter 时间轴）、评分可解释口径（采样次数/间隔/测量方式，对标 biubiu 指标一致性教训）。
+- 多平台：GitHub Actions 在 `windows-11-arm` 构建 ARM64 安装包、`macos-latest` 构建 macOS 原生 `.app`（`mac/e-acc_mac.py`，同样只读、清单白名单、不代理）。
 
 ## v1.5.0 变更
 
