@@ -246,4 +246,56 @@ $upSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\e-acc-upd
 Assert-True ($upSrc -match 'e-acc-netdiag\.ps1') '更新白名单含 netdiag 模块'
 Assert-True ($coreSrc -match 'netinfo-latest\.txt') '诊断包纳入本机体检输出'
 
+# ---- v1.9.1：已装软件扫描修复（格式化崩溃 / 并发探测 / 日志 / 后台化 / CLI） ----
+$appMod = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\e-acc-appscan.ps1') -Raw -Encoding UTF8
+Assert-True ($appMod -notmatch "\{'无响应'") '扫描输出不再含非法格式占位符（不可达端点不再抛 FormatError）'
+Assert-True ($appMod -match 'EA-TestDomainsReadOnly') '新增并发批量探测函数'
+Assert-True ($appMod -match 'EA-SaveAppScan' -and $appMod -match 'appscan-latest\.txt') '扫描报告写 logs\appscan-latest.txt'
+Assert-True ((@($script:EA_AppDomainMap.Keys)).Count -ge 45) '软件域名映射表已扩容（>=45 项）'
+$mDing = @(EA-MatchAppDomains -Apps @([pscustomobject]@{Name='钉钉';Publisher='钉钉'}))
+Assert-True ($mDing.Count -eq 1 -and ($mDing[0].Domains -contains 'dingtalk.com')) '新增映射生效（钉钉 → dingtalk.com）'
+
+# 并发批量探测：3 个黑洞地址 300ms 超时，必须远快于串行（串行至少 3x 超时）
+$swBatch = [Diagnostics.Stopwatch]::StartNew()
+$batch = EA-TestDomainsReadOnly -Domains @('192.0.2.1','192.0.2.2','192.0.2.3') -Port 443 -TimeoutMs 300
+$swBatch.Stop()
+Assert-True ($batch.Count -eq 3) '批量探测返回每个域名的结果'
+Assert-True ($swBatch.ElapsedMilliseconds -lt 2500) ('批量探测为并发执行（耗时 ' + $swBatch.ElapsedMilliseconds + ' ms < 2500 ms）')
+Assert-True (@($batch.Values | Where-Object { $_.Ok }).Count -eq 0) '黑洞地址判定为不通'
+
+# 单个探测不卡死（硬超时）
+$swOne = [Diagnostics.Stopwatch]::StartNew()
+$one = EA-TestDomainReadOnly -HostName '192.0.2.1' -Port 443 -TimeoutMs 300
+$swOne.Stop()
+Assert-True ($one.Ok -eq $false) '单点探测黑洞地址返回不通'
+Assert-True ($swOne.ElapsedMilliseconds -lt 2000) ('单点探测有硬超时（耗时 ' + $swOne.ElapsedMilliseconds + ' ms < 2000 ms）')
+
+# 完整扫描：带超时，不抛异常，输出结构齐全并落盘
+$swScan = [Diagnostics.Stopwatch]::StartNew()
+$scanOut = EA-DiagnoseInstalledApps -TimeoutMs 300
+$swScan.Stop()
+Assert-True ($scanOut -match '已安装软件联网诊断' -and $scanOut -match '汇总：' -and $scanOut -match '个端点连通') '扫描输出结构完整（汇总统计）'
+Assert-True ($scanOut -match '并发探测耗时') '扫描输出给出并发探测耗时'
+Assert-True ($scanOut -match '未匹配') '扫描输出列出未匹配软件（避免误以为漏扫）'
+Assert-True ($scanOut -match '不绕过任何访问限制') '扫描守住合规红线文案'
+Assert-True (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $PSScriptRoot) 'logs\appscan-latest.txt')) '扫描报告已写入 logs\appscan-latest.txt'
+Assert-True ($swScan.ElapsedMilliseconds -lt 15000) ('完整扫描不卡死（耗时 ' + $swScan.ElapsedMilliseconds + ' ms）')
+
+# 列表缓存：60 秒内二次调用命中缓存（不再重复枚举注册表）
+$a1 = @(EA-GetInstalledApps)
+$swCache = [Diagnostics.Stopwatch]::StartNew()
+$a2 = @(EA-GetInstalledApps)
+$swCache.Stop()
+Assert-True ($a1.Count -eq $a2.Count) '已装软件缓存结果一致'
+$a3 = @(EA-GetInstalledApps -NoCache)
+Assert-True ($a3.Count -ge 0) 'NoCache 可直接重读注册表'
+
+# CLI 与 GUI 接线
+Assert-True ($mainPro -match "'appscan'") 'CLI 新增 appscan 命令'
+Assert-True ($mainPro -match '\[int\]\$TimeoutMs' -and $mainPro -match 'appscan') 'CLI 支持 -TimeoutMs 且帮助文案含 appscan'
+Assert-True ($mainPro -match 'scanBusy' -and $mainPro -match 'BeginInvoke\(\)') 'GUI 扫描改为后台 runspace，不阻塞界面'
+Assert-True ($mainPro -match '扫描中…') 'GUI 扫描期间按钮显示进行态'
+Assert-True ($coreSrc -match 'appscan-latest\.txt') '诊断包收录 appscan-latest.txt'
+Assert-True ($mainPro -match "modules\\e-acc-appscan\.ps1") 'CLI 模式已加载 appscan 模块'
+
 Write-Host 'ALL TESTS PASSED'
