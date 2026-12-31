@@ -4,6 +4,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-update.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-appscan.ps1')
 . (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-pro.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'modules\e-acc-netdiag.ps1')
 
 function Assert-True {
     param([bool]$Condition, [string]$Message)
@@ -215,5 +216,34 @@ Assert-True ($mon -match '持续监测' -and $mon -match 'timeline.jsonl') '持�
 $coreSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\e-acc-core.ps1') -Raw -Encoding UTF8
 Assert-True ($coreSrc -match 'if \(\$_\.Avg -lt 0\) \{ 1000000 \}') '无响应目标排在诊断结果末尾'
 Assert-True ($coreSrc -notmatch '工具版本：v1\.4\.0') '报告版本不再写死'
+
+# ---- v1.9.0：本机网络体检（对标 NetSetMan / Wi-Fi Analyzer / SSL Labs / dig / GlassWire / IPv6） ----
+foreach ($fn in @('EA-NetOverview','EA-WifiInfo','EA-GatewayCheck','EA-TlsProbe','EA-DnsChain','EA-NetThroughput','EA-Ipv6Check')) {
+    Assert-True ((Get-Command $fn -ErrorAction SilentlyContinue) -ne $null) ("v1.9 函数存在: " + $fn)
+}
+$ov = EA-NetOverview
+Assert-True ($ov -match '本机网络概览' -and $ov -match '只读') '网络概览可运行且声明只读'
+Assert-True ($ov -match '主用出口') '网络概览给出主用出口'
+$wifi = EA-WifiInfo
+Assert-True ($wifi -match '无线网络信息') '无线信息可运行（有/无无线网卡均输出）'
+$gwchk = EA-GatewayCheck -Target 'ak.hypergryph.com' -Count 3 -IntervalMs 50
+Assert-True ($gwchk -match '网关基线体检' -and $gwchk -match '判定') '网关基线：输出判定'
+$tls = EA-TlsProbe -Target 'ak.hypergryph.com'
+Assert-True ($tls -match 'HTTPS 握手诊断') 'TLS 握手诊断可运行'
+Assert-True ($tls -match 'TLS 握手：' -and $tls -match '证书') 'TLS 握手含协议与证书信息'
+$chain = EA-DnsChain -Target 'ak.hypergryph.com'
+Assert-True ($chain -match 'DNS 解析链诊断' -and $chain -match '系统 DNS') 'DNS 解析链可运行'
+Assert-True ($chain -match '结论') 'DNS 解析链给出结论'
+$tp = EA-NetThroughput -Seconds 1
+Assert-True ($tp -match '网卡实时吞吐' -and $tp -match '合计') '网卡吞吐采样可运行'
+$v6 = EA-Ipv6Check
+Assert-True ($v6 -match 'IPv6 连通性检测' -and $v6 -match '判定') 'IPv6 检测可运行'
+$ck = EA-NetworkCheckup
+Assert-True ($ck -match '\[本机\]' -and $ck -match '\[网关\]') '一键体检已纳入本机上网方式与网关基线'
+Assert-True ($mainPro -match '网络体检' -and $mainPro -match 'EA-NetOverview') '主程序含网络体检 Tab'
+Assert-True ($mainPro -match "'netinfo'" -and $mainPro -match "'dnschain'") 'CLI 新增本机网络体检命令'
+$upSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\e-acc-update.ps1') -Raw -Encoding UTF8
+Assert-True ($upSrc -match 'e-acc-netdiag\.ps1') '更新白名单含 netdiag 模块'
+Assert-True ($coreSrc -match 'netinfo-latest\.txt') '诊断包纳入本机体检输出'
 
 Write-Host 'ALL TESTS PASSED'
