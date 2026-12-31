@@ -49,6 +49,8 @@ e-acc/
     tunnels/              导入的 WireGuard .conf
   modules/
     e-acc-core.ps1        全部业务逻辑（点源加载）
+    e-acc-pro.ps1         P0-P8 竞品补齐能力（逐跳/趋势/体检/评分/监测）
+    e-acc-netdiag.ps1     v1.9.0 本机网络体检（网卡/无线/网关/TLS/DNS链/吞吐/IPv6）
     e-acc-update.ps1      自动更新（GitHub Releases）
   version.json            当前版本 + 更新配置（checkOnStart 控制启动检查）
   logs/
@@ -68,11 +70,32 @@ e-acc/
 
 双击 E:/desktop_fast/awa/e-acc.lnk 启动（真 .lnk 快捷方式，无终端窗口），或右键 e-acc.ps1 用终端运行。
 
-三个标签页：
+五个标签页：
 
 1. 内网连接：导入 .conf，连接/断开隧道，查看状态。连接必须先把 authorized 设为 true。
 2. 链路优化：选目标测延迟/端口，优选 DNS，探测 MTU，TCP 调优建议；「全站诊断（鹰角优先）」批量测全部域名（鹰角排最前）；「开启加速」一键做本机 TCP 调优 + DNS 缓存刷新 + 连接已授权隧道，再点一次可关闭；「网络限制检测」只读判断是否有出站阻断。
 3. 网站加速：选站点，生成 preconnect、缓存头、懒加载片段。
+4. 高级诊断：逐跳丢包、深度探测、延迟趋势、丢包分布、一键体检、分组诊断、告警阈值、链路评分、智能选点、命令行用法、诊断包、持续监测。
+5. 网络体检：网络概览、无线信息、网关基线、网卡吞吐、IPv6 检测、TLS 握手诊断、DNS 解析链（全部只读）。
+
+## v1.9.0 变更（本机网络体检 · 对标 NetSetMan / SSL Labs / dig / GlassWire / IPv6）
+
+新增第 5 个标签页「网络体检」，全部只读，不改 DNS/路由/代理/hosts，不转发流量：
+
+| 能力 | 对标 | 说明 |
+|---|---|---|
+| 网络概览 | NetSetMan / Windows 网络面板 | 活动网卡（有线/无线）、IPv4、网关、DNS、链路速率、主用出口、系统代理、hosts 条数、IPv6 概况 |
+| 无线信息 | Wi-Fi Analyzer | SSID、频段、信道、信号（含 RSSI）、协议、协商速率；信号强弱判定与 2.4G 提示 |
+| 网关体检 | PingPlotter 第一跳基线 | 先测本机→网关，再测本机→目标，区分「Wi-Fi/网线/路由器问题」与「上游问题」 |
+| HTTPS 握手诊断 | SSL Labs / curl -w | DNS→TCP→TLS 分段耗时、TLS 版本与套件、证书主体/签发者/到期天数与告警；只握手不发 HTTP 请求 |
+| DNS 解析链 | dig / GRC DNS Benchmark | 系统 DNS 与候选公共 DNS 的 A 记录对照、耗时、一致性、私网/回环地址提醒 |
+| 网卡吞吐 | GlassWire / 任务管理器 | 采样窗口内各网卡真实上下行，判断链路是否被占用（明确不是带宽测速） |
+| IPv6 检测 | IPv6 测试站 | 全局地址、默认路由、IPv6 DNS、可达性探测与「有地址不可达导致首包慢」判定 |
+
+其他：
+- 一键体检新增 `[本机]` 主用出口与 `[网关]` 基线两段。
+- 脱敏诊断包纳入 7 个新体检输出（netinfo/wifi/gateway/tls/dnschain/throughput/ipv6-latest.txt）。
+- 命令行新增 `netinfo / wifi / gateway / tls / dnschain / throughput / ipv6`；更新白名单补 `e-acc-netdiag.ps1`。
 
 ## v1.8.0 变更（代码优化 · 多平台构建 · 对标竞品）
 - 品牌口径：每页底部「幻鹰重构」logo 点击跳 `https://phantalcon.pages.dev/`（新标签页），与全站一致；「锋刃奇点」保持纯图。
