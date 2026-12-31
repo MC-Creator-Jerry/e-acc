@@ -1011,7 +1011,7 @@ function EA-BuildDiagBundle {
         ''
     )
     $logDir = Join-Path $script:Root 'logs'
-    foreach ($fn in @('checkup-latest.txt', 'hops-latest.txt', 'trend-latest.txt', 'netinfo-latest.txt', 'wifi-latest.txt', 'gateway-latest.txt', 'tls-latest.txt', 'dnschain-latest.txt', 'throughput-latest.txt', 'ipv6-latest.txt', 'diagnostics.log', 'cli.log', 'audit.log')) {
+    foreach ($fn in @('checkup-latest.txt', 'hops-latest.txt', 'trend-latest.txt', 'netinfo-latest.txt', 'wifi-latest.txt', 'gateway-latest.txt', 'tls-latest.txt', 'dnschain-latest.txt', 'throughput-latest.txt', 'ipv6-latest.txt', 'appscan-latest.txt', 'diagnostics.log', 'cli.log', 'audit.log')) {
         $fp = Join-Path $logDir $fn
         if (Test-Path -LiteralPath $fp) {
             $lines += ("----- $fn -----")
