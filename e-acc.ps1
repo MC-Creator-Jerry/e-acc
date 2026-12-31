@@ -6,6 +6,7 @@ if ($Command) {
     $ErrorActionPreference = 'Stop'
     . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
     . (Join-Path $PSScriptRoot 'modules\e-acc-pro.ps1')
+. (Join-Path $PSScriptRoot 'modules\e-acc-netdiag.ps1')
     $cliLogDir = Join-Path $script:Root 'logs'
     if (-not (Test-Path -LiteralPath $cliLogDir)) { New-Item -ItemType Directory -Path $cliLogDir -Force | Out-Null }
     function Write-CliOut { param([string]$S)
@@ -25,11 +26,18 @@ if ($Command) {
             'recommend' { Write-CliOut (EA-RecommendTargets -Count $Count -Group $Group) }
             'bundle'  { Write-CliOut (EA-BuildDiagBundle) }
             'monitor' { Write-CliOut (EA-MonitorRound -Target $Target -Count $Count) }
+            'netinfo' { Write-CliOut (EA-NetOverview) }
+            'wifi'    { Write-CliOut (EA-WifiInfo) }
+            'gateway' { Write-CliOut (EA-GatewayCheck -Target $Target) }
+            'tls'     { Write-CliOut (EA-TlsProbe -Target $Target) }
+            'dnschain' { Write-CliOut (EA-DnsChain -Target $Target) }
+            'throughput' { Write-CliOut (EA-NetThroughput -Seconds $Count) }
+            'ipv6'    { Write-CliOut (EA-Ipv6Check) }
             'report'  {
                 $r = EA-ExportReport -OutDir $cliLogDir -Format $Format
                 Write-CliOut $r
             }
-            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/monitor/bundle/report") }
+            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/monitor/bundle/report/netinfo/wifi/gateway/tls/dnschain/throughput/ipv6") }
         }
     } catch { Write-CliOut ("[错误] " + $_.Exception.Message) }
     exit 0
@@ -54,6 +62,7 @@ public static class EAccDpi {
 . (Join-Path $PSScriptRoot 'modules\e-acc-update.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-appscan.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-pro.ps1')
+. (Join-Path $PSScriptRoot 'modules\e-acc-netdiag.ps1')
 
 # ===== 单实例：任务栏只保留一个 e-acc 图标 =====
 $script:singletonCreated = $false
@@ -865,9 +874,8 @@ $btnAddTargets.Add_Click({
         $r2 = EA-AddDomainsToTargets -Domains $domains
         Append-Text $script:outSite $r2 $UI_GREEN
         # 刷新链路页下拉框
-        $script:cmbTargets.Items.Clear()
-        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
-        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+        Refresh-LinkTargets
+        Refresh-NetTargets
     } catch { Show-Error $script:outSite $_ }
 })
 $btnSave.Add_Click({
@@ -1006,6 +1014,7 @@ $btnAddTgt.Add_Click({
         Append-Text $script:outPro $r $UI_GREEN
         Refresh-ProTargets
         Refresh-LinkTargets
+        Refresh-NetTargets
     } catch { Show-Error $script:outPro $_ }
 })
 $btnDelTgt.Add_Click({
@@ -1016,6 +1025,7 @@ $btnDelTgt.Add_Click({
         Append-Text $script:outPro $r $UI_GREEN
         Refresh-ProTargets
         Refresh-LinkTargets
+        Refresh-NetTargets
     } catch { Show-Error $script:outPro $_ }
 })
 $btnScore.Add_Click({
@@ -1062,12 +1072,83 @@ $btnCheckCli.Add_Click({
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command recommend -Count 6',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command monitor -Target ak.hypergryph.com -Count 10',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command bundle',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command tls -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command dnschain -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command gateway -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command netinfo',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command wifi',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command throughput -Count 3',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command ipv6',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command report -Format html',
         '',
         '可用命令: checkup / diag / group / hops / deep / trend / loss / score / recommend / monitor / bundle / report',
+        '新增: netinfo / wifi / gateway / tls / dnschain / throughput / ipv6',
         '输出同时写入 logs\\cli.log 与 logs\\*.log，方便定时任务留痕。'
     ) -join "`n"
     Append-Text $script:outPro $txt
+})
+
+
+# ===== Tab 5: 网络体检（对标 NetSetMan / Wi-Fi Analyzer / SSL Labs / dig / GlassWire / IPv6 测试） =====
+$tabNet = New-Tab '网络体检'
+$tabNet.Controls.Add((New-SectionTitle '本机网络与 HTTPS 体检' 20 16))
+$tabNet.Controls.Add((New-Label '网卡/无线/网关基线/吞吐/IPv6/HTTPS 握手/DNS 解析链，全部只读，不改系统设置。' 20 42 900))
+
+$cardNet = New-Card 20 72 920 104
+$tabNet.Controls.Add($cardNet)
+$script:cmbNetTargets = New-Object System.Windows.Forms.ComboBox
+$script:cmbNetTargets.Location = New-Object System.Drawing.Point(16, 18)
+$script:cmbNetTargets.Size = New-Object System.Drawing.Size(300, 32)
+$script:cmbNetTargets.DropDownStyle = 'DropDownList'
+$script:cmbNetTargets.Font = $FONT_UI
+$cardNet.Controls.Add($script:cmbNetTargets)
+$btnNetInfo = New-Button '网络概览' 330 16 110 $true
+$btnWifi = New-Button '无线信息' 448 16 110
+$btnGateway = New-Button '网关体检' 566 16 110
+$btnThroughput = New-Button '网卡吞吐' 684 16 110
+$btnIpv6 = New-Button 'IPv6检测' 802 16 100
+$btnTls = New-Button 'TLS握手' 330 60 110
+$btnDnsChain = New-Button 'DNS解析链' 448 60 110
+$hintNet = New-Label 'TLS/DNS解析链用上方目标；其余为整机检测' 566 64 340
+foreach ($b in @($btnNetInfo,$btnWifi,$btnGateway,$btnThroughput,$btnIpv6,$btnTls,$btnDnsChain)) { $cardNet.Controls.Add($b) }
+$cardNet.Controls.Add($hintNet)
+$script:outNet = New-OutputBox $tabNet 20 190 920 426
+New-BrandFooter $tabNet | Out-Null
+
+function Get-SelectedNetTarget {
+    if ($script:cmbNetTargets.SelectedItem) { return [string]$script:cmbNetTargets.SelectedItem }
+    return $null
+}
+function Refresh-NetTargets {
+    $script:cmbNetTargets.Items.Clear()
+    foreach ($tg in @(EA-DiagTargets)) { $script:cmbNetTargets.Items.Add($tg.host) | Out-Null }
+    if ($script:cmbNetTargets.Items.Count -gt 0) { $script:cmbNetTargets.SelectedIndex = 0 }
+}
+$btnNetInfo.Add_Click({ try { Append-Text $script:outNet (EA-NetOverview) } catch { Show-Error $script:outNet $_ } })
+$btnWifi.Add_Click({ try { Append-Text $script:outNet (EA-WifiInfo) } catch { Show-Error $script:outNet $_ } })
+$btnGateway.Add_Click({
+    $t = Get-SelectedNetTarget
+    Append-Text $script:outNet '正在测本机到网关与外网目标（只读，约 4 秒）...' $UI_WARN
+    try { Append-Text $script:outNet (EA-GatewayCheck -Target $t) } catch { Show-Error $script:outNet $_ }
+})
+$btnThroughput.Add_Click({
+    Append-Text $script:outNet '正在采样网卡实时吞吐（3 秒，只读）...' $UI_WARN
+    try { Append-Text $script:outNet (EA-NetThroughput -Seconds 3) } catch { Show-Error $script:outNet $_ }
+})
+$btnIpv6.Add_Click({
+    Append-Text $script:outNet '正在检测 IPv6（只读，约 2 秒）...' $UI_WARN
+    try { Append-Text $script:outNet (EA-Ipv6Check) } catch { Show-Error $script:outNet $_ }
+})
+$btnTls.Add_Click({
+    $t = Get-SelectedNetTarget
+    if (-not $t) { Append-Text $script:outNet '请先选择目标。' $UI_WARN; return }
+    try { Append-Text $script:outNet (EA-TlsProbe -Target $t) } catch { Show-Error $script:outNet $_ }
+})
+$btnDnsChain.Add_Click({
+    $t = Get-SelectedNetTarget
+    if (-not $t) { Append-Text $script:outNet '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outNet '正在对照系统 DNS 与公共 DNS（只读）...' $UI_WARN
+    try { Append-Text $script:outNet (EA-DnsChain -Target $t) } catch { Show-Error $script:outNet $_ }
 })
 
 
@@ -1114,6 +1195,7 @@ $tabs.BringToFront()
 Refresh-TunnelList
 Refresh-LinkTargets
 Refresh-ProTargets
+Refresh-NetTargets
 if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
 foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null }
 if ($script:cmbSites.Items.Count -gt 0) { $script:cmbSites.SelectedIndex = 0 }
