@@ -1,4 +1,4 @@
-# e-acc 竞品差距 P0-P6 清单
+﻿# e-acc 竞品差距 P0-P6 清单
 
 生成：2026-12-17。对比对象：WinMTR / PingPlotter / GRC DNS Benchmark / NetSetMan / Speedtest / TCPView。
 基线：e-acc v1.6.1（并发诊断、DNS 预热、加速前后量化、TCP 分层、UI 视觉优化）。
@@ -44,6 +44,22 @@
 | 编号 | 功能 | 竞品对标 | 实现口径 |
 |---|---|---|---|
 | P6-1 | 命令行无人值守模式 | WinMTR CLI | 主程序加 `-Command checkup/report/diag`，输出写日志、不弹窗，供定时任务调用；单实例保持 |
+
+## P9 — 本机网络体检（v1.9.0 已实现）
+对比对象：NetSetMan / Wi-Fi Analyzer / SSL Labs / dig / GRC DNS Benchmark / GlassWire / IPv6 测试站 / PingPlotter（第一跳）。
+模块：`modules/e-acc-netdiag.ps1`；界面第 5 个标签页「网络体检」；CLI `netinfo / wifi / gateway / tls / dnschain / throughput / ipv6`。
+
+| 编号 | 功能 | 竞品对标 | 实现口径 | 函数 |
+|---|---|---|---|---|
+| P9-1 | 本机网络概览 | NetSetMan / 系统网络面板 | 活动网卡、IPv4、网关、DNS、速率、主用出口、代理、hosts 条数、IPv6 概况；只读 | `EA-NetOverview` |
+| P9-2 | 无线信息 | Wi-Fi Analyzer | netsh wlan 只读解析：SSID/频段/信道/信号/RSSI/协议/协商速率 + 信号判定 | `EA-WifiInfo` |
+| P9-3 | 网关基线 | PingPlotter 第一跳 | 本机→网关与 本机→目标 各 12 次采样，判定瓶颈在本地还是上游 | `EA-GatewayCheck` |
+| P9-4 | HTTPS 握手诊断 | SSL Labs / curl -w | DNS/TCP/TLS 分段耗时、协议套件、证书到期告警；不发送 HTTP 请求 | `EA-TlsProbe` |
+| P9-5 | DNS 解析链 | dig / GRC DNS Benchmark | 系统 DNS 与候选公共 DNS 的 A 记录、耗时、一致性、私网/回环提醒；不改系统 DNS | `EA-DnsChain` |
+| P9-6 | 网卡实时吞吐 | GlassWire / 任务管理器 | 采样窗口内网卡字节增量平均速率；明确不是带宽测速 | `EA-NetThroughput` |
+| P9-7 | IPv6 连通性 | IPv6 测试站 | 全局地址、默认路由、IPv6 DNS、两组 IPv6 探测、首包慢判定 | `EA-Ipv6Check` |
+
+仍属红线不做：代理/VPN/翻墙/绕网、改系统 DNS/hosts、带宽测速、主动扫描他人网络。
 
 ## 明确不做（高风险 / 与定位不符）
 - **代理 / VPN / 翻墙 / 绕过校园网或平台限制**：红线，绝不实现。WireGuard 只连用户显式授权、配置里 `authorized=true` 的自有隧道。
