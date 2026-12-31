@@ -1,5 +1,5 @@
 ﻿#requires -Version 5.1
-param([string]$Command = '', [string]$Target = '', [int]$Count = 3, [string]$Group = '', [string]$Format = 'html')
+param([string]$Command = '', [string]$Target = '', [int]$Count = 3, [string]$Group = '', [string]$Format = 'html', [int]$TimeoutMs = 0)
 
 # ===== P6 命令行无人值守模式：不加载 WinForms、不开窗口、不进单实例 =====
 if ($Command) {
@@ -7,6 +7,7 @@ if ($Command) {
     . (Join-Path $PSScriptRoot 'modules\e-acc-core.ps1')
     . (Join-Path $PSScriptRoot 'modules\e-acc-pro.ps1')
 . (Join-Path $PSScriptRoot 'modules\e-acc-netdiag.ps1')
+    . (Join-Path $PSScriptRoot 'modules\e-acc-appscan.ps1')
     $cliLogDir = Join-Path $script:Root 'logs'
     if (-not (Test-Path -LiteralPath $cliLogDir)) { New-Item -ItemType Directory -Path $cliLogDir -Force | Out-Null }
     function Write-CliOut { param([string]$S)
@@ -33,11 +34,15 @@ if ($Command) {
             'dnschain' { Write-CliOut (EA-DnsChain -Target $Target) }
             'throughput' { Write-CliOut (EA-NetThroughput -Seconds $Count) }
             'ipv6'    { Write-CliOut (EA-Ipv6Check) }
+            'appscan' {
+                $tm = if ($TimeoutMs -gt 0) { $TimeoutMs } else { 1200 }
+                Write-CliOut (EA-DiagnoseInstalledApps -TimeoutMs $tm)
+            }
             'report'  {
                 $r = EA-ExportReport -OutDir $cliLogDir -Format $Format
                 Write-CliOut $r
             }
-            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/monitor/bundle/report/netinfo/wifi/gateway/tls/dnschain/throughput/ipv6") }
+            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/monitor/bundle/report/netinfo/wifi/gateway/tls/dnschain/throughput/ipv6/appscan") }
         }
     } catch { Write-CliOut ("[错误] " + $_.Exception.Message) }
     exit 0
@@ -860,10 +865,61 @@ $btnGen.Add_Click({
         Append-Text $script:outSite $script:lastSiteReport
     } catch { Show-Error $script:outSite $_ }
 })
+$script:scanBusy = $false
 $btnScan.Add_Click({
-    Append-Text $script:outSite '正在扫描已安装软件并诊断联网端点（只读，请稍候）...' $UI_WARN
-    try { $script:lastSiteReport = EA-DiagnoseInstalledApps; Append-Text $script:outSite $script:lastSiteReport }
-    catch { Show-Error $script:outSite $_ }
+    if ($script:scanBusy) { return }
+    $script:scanBusy = $true
+    $btnScan.Enabled = $false
+    $btnScan.Text = '扫描中…'
+    Append-Text $script:outSite '正在后台扫描已安装软件并并发诊断联网端点（只读，界面不卡）...' $UI_WARN
+    try {
+        # 后台 runspace 跑扫描：注册表枚举 + 并发探测都不占 UI 线程
+        $sbScan = {
+            param($ModDir)
+            try {
+                . (Join-Path $ModDir 'e-acc-core.ps1')
+                . (Join-Path $ModDir 'e-acc-appscan.ps1')
+                return (EA-DiagnoseInstalledApps)
+            } catch { return ('[错误] ' + $_.Exception.Message) }
+        }
+        $rsScan = [runspacefactory]::CreateRunspace()
+        $rsScan.Open()
+        $psScan = [powershell]::Create()
+        $psScan.Runspace = $rsScan
+        [void]$psScan.AddScript($sbScan).AddArgument((Join-Path $PSScriptRoot 'modules'))
+        $script:_scanPs = $psScan
+        $script:_scanRs = $rsScan
+        $script:_scanHandle = $psScan.BeginInvoke()
+        $tmScan = New-Object System.Windows.Forms.Timer
+        $tmScan.Interval = 200
+        $script:_scanTimer = $tmScan
+        $tmScan.add_Tick({
+            if ($script:_scanHandle -and -not $script:_scanHandle.IsCompleted) { return }
+            $script:_scanTimer.Stop()
+            try {
+                $res = @($script:_scanPs.EndInvoke($script:_scanHandle))
+                $txt = (($res | ForEach-Object { [string]$_ }) -join "`n").Trim()
+                if (-not $txt) { $txt = '扫描未返回结果，请稍后重试。' }
+                $script:lastSiteReport = $txt
+                Append-Text $script:outSite $txt
+                if ($txt -notmatch '^\[错误\]') { Append-Text $script:outSite '扫描完成（已同步写入 logs\appscan-latest.txt，诊断包会一并收录）。' $UI_GREEN }
+            } catch { Show-Error $script:outSite $_ }
+            finally {
+                try { $script:_scanPs.Dispose() } catch { }
+                try { $script:_scanRs.Dispose() } catch { }
+                try { $script:_scanTimer.Dispose() } catch { }
+                $script:scanBusy = $false
+                $btnScan.Enabled = $true
+                $btnScan.Text = '扫描已装软件'
+            }
+        })
+        $tmScan.Start()
+    } catch {
+        $script:scanBusy = $false
+        $btnScan.Enabled = $true
+        $btnScan.Text = '扫描已装软件'
+        Show-Error $script:outSite $_
+    }
 })
 $btnAddTargets.Add_Click({
     try {
@@ -1079,10 +1135,11 @@ $btnCheckCli.Add_Click({
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command wifi',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command throughput -Count 3',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command ipv6',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command appscan',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command report -Format html',
         '',
         '可用命令: checkup / diag / group / hops / deep / trend / loss / score / recommend / monitor / bundle / report',
-        '新增: netinfo / wifi / gateway / tls / dnschain / throughput / ipv6',
+        '新增: netinfo / wifi / gateway / tls / dnschain / throughput / ipv6 / appscan',
         '输出同时写入 logs\\cli.log 与 logs\\*.log，方便定时任务留痕。'
     ) -join "`n"
     Append-Text $script:outPro $txt
