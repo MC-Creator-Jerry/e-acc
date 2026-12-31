@@ -19,7 +19,7 @@ import sys
 import time
 import webbrowser
 
-VERSION = "1.9.0"
+VERSION = "1.9.1"
 PHANTALCON_URL = "https://phantalcon.pages.dev/"
 PLATFORM_WARNING = (
     "平台警告：开发者仅使用 Win64 平台验证，macOS 版本未经实测，"
