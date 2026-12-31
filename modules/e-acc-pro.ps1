@@ -78,10 +78,9 @@ function EA-TraceHops {
 
 # ---------- P0-2 单目标深度探测 ----------
 function EA-DeepProbe {
-    param([string]$Target, [int]$Count = 12, [int]$Port = 443)
-    EA-AssertDiag -HostName $Target | Out-Null
+    param([string]$Target, [int]$Count = 12, [int]$Port = 0)
     $cfgHost = EA-AssertDiag -HostName $Target
-    if (-not $Port -and $cfgHost.port) { $Port = [int]$cfgHost.port }
+    if (-not $Port) { $Port = if ($cfgHost.port) { [int]$cfgHost.port } else { 443 } }
     $lines = @("=== 单目标深度探测 $Target（只读） ===")
     $lines += ''
     $lines += (EA-PingStats -Target $Target -Count $Count -IntervalMs 200)
@@ -349,26 +348,17 @@ function EA-ScoreLoss {
     if ($v -lt 0) { $v = 0 }; if ($v -gt 100) { $v = 100 }
     return $v
 }
-function EA-LinkScore {
-    param([string]$Target, [int]$Count = 10, [int]$IntervalMs = 150)
-    EA-AssertDiag -HostName $Target | Out-Null
-    $ping = New-Object System.Net.NetworkInformation.Ping
-    $samples = @(); $lost = 0
-    for ($i = 0; $i -lt $Count; $i++) {
-        try {
-            $r = $ping.Send($Target, 1500)
-            if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime } else { $lost++ }
-        } catch { $lost++ }
-        if ($i -lt $Count - 1) { Start-Sleep -Milliseconds $IntervalMs }
+function EA-ScoreFromSamples {
+    param([string]$Target, [array]$Samples, [int]$Total, [int]$IntervalMs = 150)
+    if (-not $Samples -or $Samples.Count -eq 0) {
+        return [pscustomobject]@{ Target=$Target; Score=0; Grade='D'; AvgMs=-1; JitterMs=-1; LossPct=100; Samples=0; IntervalMs=$IntervalMs; Method='本地 ICMP 只读'; Advice='全部丢包，主机不可达；仅诊断，不做转发' }
     }
-    if ($samples.Count -eq 0) {
-        return [pscustomobject]@{ Target=$Target; Score=0; Grade='D'; AvgMs=-1; JitterMs=-1; LossPct=100; Advice='全部丢包，主机不可达；仅诊断，不做转发' }
-    }
-    $avg = [math]::Round((($samples | Measure-Object -Average).Average), 1)
+    $avg = [math]::Round((($Samples | Measure-Object -Average).Average), 1)
     $jitter = 0
-    for ($i = 1; $i -lt $samples.Count; $i++) { $jitter += [math]::Abs($samples[$i] - $samples[$i-1]) }
-    if ($samples.Count -gt 1) { $jitter = [math]::Round($jitter / ($samples.Count - 1), 1) }
-    $lossPct = [math]::Round(($lost / $Count) * 100, 1)
+    for ($i = 1; $i -lt $Samples.Count; $i++) { $jitter += [math]::Abs($Samples[$i] - $Samples[$i - 1]) }
+    if ($Samples.Count -gt 1) { $jitter = [math]::Round($jitter / ($Samples.Count - 1), 1) }
+    $lost = [math]::Max(0, $Total - $Samples.Count)
+    $lossPct = [math]::Round(($lost / $Total) * 100, 1)
     $sLat = EA-ScoreLatency -Ms $avg
     $sJit = EA-ScoreJitter -Ms $jitter
     $sLoss = EA-ScoreLoss -Pct $lossPct
@@ -380,11 +370,35 @@ function EA-LinkScore {
         'C' { '延迟/抖动偏高，建议换用更近节点或错峰（只读建议，不改设置）' }
         'D' { '链路较差，建议排查本地网络或联系授权方（不做代理绕行）' }
     }
-    return [pscustomobject]@{ Target=$Target; Score=$score; Grade=$grade; AvgMs=$avg; JitterMs=$jitter; LossPct=$lossPct; Advice=$advice }
+    return [pscustomobject]@{ Target=$Target; Score=$score; Grade=$grade; AvgMs=$avg; JitterMs=$jitter; LossPct=$lossPct; Samples=$Total; IntervalMs=$IntervalMs; Method='本地 ICMP 只读'; Advice=$advice }
+}
+function EA-LinkScore {
+    param([string]$Target, [int]$Count = 10, [int]$IntervalMs = 150)
+    EA-AssertDiag -HostName $Target | Out-Null
+    # 并发发出探测、按间隔错峰发起：超时不再串行累加，总耗时大幅下降
+    $tasks = @()
+    for ($i = 0; $i -lt $Count; $i++) {
+        try {
+            $p = New-Object System.Net.NetworkInformation.Ping
+            $tasks += $p.SendPingAsync($Target, 1500)
+        } catch { }
+        if ($i -lt $Count - 1 -and $IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    $samples = @()
+    foreach ($t in $tasks) {
+        try {
+            $r = $t.GetAwaiter().GetResult()
+            if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime }
+        } catch { }
+    }
+    return (EA-ScoreFromSamples -Target $Target -Samples $samples -Total $Count -IntervalMs $IntervalMs)
 }
 function EA-FormatLinkScore {
     param($S)
-    return ("[{0}] {1}  评分 {2}/100 ({3})  延迟 {4} ms · 抖动 {5} ms · 丢包 {6}%`n     建议：{7}" -f $S.Grade, $S.Target, $S.Score, $S.Grade, $S.AvgMs, $S.JitterMs, $S.LossPct, $S.Advice)
+    $n = if ($S.PSObject.Properties['Samples']) { [int]$S.Samples } else { 0 }
+    $iv = if ($S.PSObject.Properties['IntervalMs']) { [int]$S.IntervalMs } else { 0 }
+    $m = if ($S.PSObject.Properties['Method']) { [string]$S.Method } else { '本地 ICMP 只读' }
+    return ("[{0}] {1}  评分 {2}/100  延迟 {3} ms · 抖动 {4} ms · 丢包 {5}%`n     口径：{6} · 采样 {7} 次 · 间隔 {8}ms（样本量影响可信度）`n     建议：{9}" -f $S.Grade, $S.Target, $S.Score, $S.AvgMs, $S.JitterMs, $S.LossPct, $m, $n, $iv, $S.Advice)
 }
 function EA-RecommendTargets {
     param([int]$Count = 6, [int]$Samples = 6, [string]$Group = '')
@@ -393,13 +407,37 @@ function EA-RecommendTargets {
     if ($Group) { $targets = @($targets | Where-Object { [string]$_.group -eq $Group }) }
     $targets = @($targets | Select-Object -First $Count)
     if ($targets.Count -eq 0) { return '无可推荐目标。' }
+    # 全部目标同时并发采样，避免逐个目标串行等待
+    $all = @()
+    foreach ($tg in $targets) {
+        $h = [string]$tg.host
+        for ($i = 0; $i -lt $Samples; $i++) {
+            try {
+                $p = New-Object System.Net.NetworkInformation.Ping
+                $all += [pscustomobject]@{ Target=$h; Task=$p.SendPingAsync($h, 1500) }
+            } catch { }
+            if ($i -lt $Samples - 1) { Start-Sleep -Milliseconds 60 }
+        }
+    }
+    $byTarget = @{}
+    foreach ($item in $all) {
+        try {
+            $r = $item.Task.GetAwaiter().GetResult()
+            if ($r.Status -eq 'Success') {
+                if (-not $byTarget.ContainsKey($item.Target)) { $byTarget[$item.Target] = @() }
+                $byTarget[$item.Target] += [long]$r.RoundtripTime
+            }
+        } catch { }
+    }
     $rows = @()
     foreach ($tg in $targets) {
-        try { $rows += EA-LinkScore -Target ([string]$tg.host) -Count $Samples -IntervalMs 100 } catch { }
+        $h = [string]$tg.host
+        $vals = if ($byTarget.ContainsKey($h)) { @($byTarget[$h]) } else { @() }
+        $rows += (EA-ScoreFromSamples -Target $h -Samples $vals -Total $Samples -IntervalMs 60)
     }
     $sorted = @($rows | Sort-Object -Property Score -Descending)
     if ($sorted.Count -eq 0) { return '采样失败，无可用结果。' }
-    $lines = @("=== 智能选点报告（只读采样，按综合评分排序，不转发任何流量） ===")
+    $lines = @("=== 智能选点报告（只读采样 $Samples 次/目标，按综合评分排序，不转发任何流量） ===")
     $rank = 1
     foreach ($r in $sorted) {
         $lines += ("{0}. [{1}] {2}  评分 {3}/100  延迟 {4}ms · 抖动 {5}ms · 丢包 {6}%" -f $rank, $r.Grade, $r.Target, $r.Score, $r.AvgMs, $r.JitterMs, $r.LossPct)
@@ -408,5 +446,29 @@ function EA-RecommendTargets {
     $best = $sorted[0]
     $lines += ("`n推荐：{0}（评分 {1}，等级 {2}）—— {3}" -f $best.Target, $best.Score, $best.Grade, $best.Advice)
     $lines += '说明：本报告仅对已授权/公开目标做只读探测，推荐结果用于诊断参考，不进行任何流量转发或代理。'
+    return ($lines -join "`n")
+}
+
+# ---------- P8 连续监测留证（对标 PingPlotter 时间轴取证，只读、本地落盘） ----------
+function EA-MonitorRound {
+    param([string]$Target, [int]$Count = 10, [int]$IntervalMs = 2000)
+    EA-AssertDiag -HostName $Target | Out-Null
+    $log = Join-Path (Split-Path -Parent $EA_LOG_PATH) 'timeline.jsonl'
+    $lines = @("=== 持续监测 $Target（$Count 次 · 间隔 ${IntervalMs}ms · 只读留证） ===")
+    for ($i = 0; $i -lt $Count; $i++) {
+        $p = EA-ProbePing -HostName $Target -TimeoutMs 1200
+        $lat = if ($p.Ok) { [double]$p.Ms } else { -1 }
+        $loss = if ($p.Ok) { 0 } else { 100 }
+        $rec = [ordered]@{ at=(Get-Date).ToString('yyyy-MM-dd HH:mm:ss'); target=$Target; ms=$lat; lossPct=$loss }
+        try { Add-Content -LiteralPath $log -Value ($rec | ConvertTo-Json -Compress) -Encoding UTF8 } catch { }
+        if ($p.Ok) { $lines += ("[{0}] {1}  {2} ms" -f $rec.at, $Target, $lat) }
+        else { $lines += ("[{0}] {1}  无响应" -f $rec.at, $Target) }
+        try {
+            $alert = EA-CheckAlerts -Target $Target -LatencyMs $lat -LossPct $loss
+            if ($alert -like '[告警]*') { $lines += ('  ' + $alert) }
+        } catch { }
+        if ($i -lt $Count - 1) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    $lines += ("样本已追加到 logs/timeline.jsonl（当前目录累计 $(@(Get-Content -LiteralPath $log -ErrorAction SilentlyContinue).Count) 条）。")
     return ($lines -join "`n")
 }
