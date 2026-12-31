@@ -1,10 +1,15 @@
-{
-  "version": "1.7.2",
+﻿{
+  "version": "1.8.0",
   "repo": "MC-Creator-Jerry/e-acc",
   "releaseAsset": "e-acc.zip",
   "checkOnStart": true,
   "launcherDir": "E:/desktop_fast/awa",
   "launcherName": "e-acc",
   "setupAsset": "e-acc-setup.exe",
-  "updated": "2026-12-17"
+  "updated": "2026-12-31",
+  "arm64Asset": "e-acc-setup-arm64.exe",
+  "arm64ZipAsset": "e-acc-arm64.zip",
+  "macAsset": "e-acc-mac.zip",
+  "platform": "win64",
+  "platformNotice": "开发者仅使用 Win64 平台验证；ARM64 与 macOS 版本未经实测。"
 }
