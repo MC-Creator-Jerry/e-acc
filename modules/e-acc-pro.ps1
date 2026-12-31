@@ -211,6 +211,21 @@ function EA-NetworkCheckup {
         if ($wallKey.Count -gt 0) { $lines += '[环境] ' + (($wallKey | ForEach-Object { $_.Trim() }) -join ' | '); $issues++ }
         else { $lines += '[环境] 未发现明显网络限制（DNS/TCP443/网关/代理）' }
     } catch { $lines += '[环境] 限制检测跳过：' + $_.Exception.Message }
+    # 5b. 本机上网方式与网关基线（对标 PingPlotter 第一跳；缺模块时静默跳过）
+    try {
+        $eg = EA-GetEgressInfo
+        if ($eg) {
+            $mode = if ($eg.IsWifi) { '无线 Wi-Fi' } else { '有线以太网' }
+            $wx = if ($eg.IsWifi -and $eg.WifiSsid) { (" · SSID {0} · 信号 {1}" -f $eg.WifiSsid, $eg.WifiSignal) } else { '' }
+            $lines += ("[本机] 主用出口 {0}（{1}）IPv4 {2} → 网关 {3}{4}" -f $eg.Alias, $mode, $(if ($eg.IPv4) { $eg.IPv4 } else { '未知' }), $eg.Gateway, $wx)
+            $gwSm = EA-PingSummary -HostName $eg.Gateway -Count 5 -IntervalMs 100 -TimeoutMs 800
+            $lines += ("[网关] {0}：收到 {1}/{2} · 丢包 {3}% · 平均 {4} ms" -f $eg.Gateway, $gwSm.Recv, $gwSm.Sent, $gwSm.LossPct, $gwSm.Avg)
+            if ($gwSm.Recv -eq 0 -or $gwSm.LossPct -ge 20 -or $gwSm.Avg -ge 30) {
+                $lines += '       → 建议：本机到路由器质量差，优先查 Wi-Fi 信号/干扰、网线或路由器负载。'
+                $issues++
+            }
+        }
+    } catch { $lines += '[本机] 概览读取跳过' }
     # 6. 加速状态
     try {
         $st = EA-GetAccelStatus
