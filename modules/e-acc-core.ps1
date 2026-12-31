@@ -284,7 +284,7 @@ function EA-DiagnoseAll {
         }
     }
     $lines = @("=== e-acc 全站链路诊断（ICMP/TCP 只读，不碰对方服务器 · 并发） ===")
-    foreach ($r in ($rows | Sort-Object Avg)) {
+    foreach ($r in ($rows | Sort-Object -Property @{Expression={if ($_.Avg -lt 0) { 1000000 } else { $_.Avg }}})) {
         if ($r.Avg -lt 0) { $lines += ("{0,-18} {1,-38} 无响应 [{2}]" -f $r.Name, $r.Host, $r.Mode) }
         else { $lines += ("{0,-18} {1,-38} 平均 {2} ms ({3}) [{4}]" -f $r.Name, $r.Host, $r.Avg, $(if ($r.Mode -eq 'ICMP') { "$($r.Ok)/$Count 通" } else { "连通" }), $r.Mode) }
     }
@@ -374,6 +374,12 @@ function EA-ApplyTcp {
     $cfg = EA-GetNetworkCfg
     $auto = if ($cfg.tcpTuning -and $cfg.tcpTuning.autotuning) { [string]$cfg.tcpTuning.autotuning } else { 'normal' }
     $ecn = if ($cfg.tcpTuning -and $cfg.tcpTuning.ecn) { [string]$cfg.tcpTuning.ecn } else { 'enabled' }
+    try {
+        $snap = Join-Path $script:Root ('logs\tcp-snapshot-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
+        $before = EA-RunNetshCapture -NetshArgs @('interface','tcp','show','global')
+        [System.IO.File]::WriteAllText($snap, $before, (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteAudit -Action 'TCP_SNAPSHOT' -Detail $snap
+    } catch { }
     $a = EA-RunNetshCapture -NetshArgs @('interface','tcp','set','global',('autotuninglevel=' + $auto))
     $b = EA-RunNetshCapture -NetshArgs @('interface','tcp','set','global',('ecncapability=' + $ecn))
     EA-WriteAudit -Action 'APPLY_TCP_TUNING' -Detail ("autotuning=$auto; ecn=$ecn")
@@ -497,7 +503,7 @@ function EA-FlushDnsCache {
 
 function EA-StartAcceleration {
     $lines = @(
-        '=== 开启加速（v1.6 并发引擎：DNS 预热 + 本机调优 + 已授权隧道） ===',
+        '=== 开启加速（并发引擎：DNS 预热 + 本机调优 + 已授权隧道） ===',
         '边界：不代理、不绕网；仅预热本机解析、调优本机 TCP，并连接你已授权的内网。'
     )
 
@@ -937,6 +943,8 @@ function EA-ExportReport {
     if (-not $OutDir) { $OutDir = Join-Path (Split-Path -Parent $PSScriptRoot) 'logs' }
     if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    try { $verObj = EA-ReadVersionSafe } catch { $verObj = $null }
+    $verStr = if ($verObj -and $verObj.version) { [string]$verObj.version } else { 'unknown' }
     $diag = Join-Path $OutDir 'diagnostics.log'
     $audit = Join-Path (Split-Path -Parent $PSScriptRoot) 'logs\audit.log'
     $diagText = if (Test-Path -LiteralPath $diag) { [System.IO.File]::ReadAllText($diag, [System.Text.Encoding]::UTF8) } else { '' }
@@ -949,7 +957,7 @@ function EA-ExportReport {
         $html = @"
 <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><title>e-acc 诊断报告 $stamp</title>
 <style>body{font-family:Consolas,monospace;background:#f5f7fa;color:#1f2937;margin:24px}h1{font-size:20px;color:#2f6fed}table{border-collapse:collapse;margin:12px 0}td,th{border:1px solid #e2e8f0;padding:6px 10px;font-size:13px}th{background:#2f6fed;color:#fff}pre{background:#fff;border:1px solid #e2e8f0;padding:12px;white-space:pre-wrap;word-break:break-all}</style></head><body>
-<h1>e-acc 链路诊断报告</h1><p>生成时间：$stamp　工具版本：v1.4.0</p>
+<h1>e-acc 链路诊断报告</h1><p>生成时间：$stamp　工具版本：v$verStr</p>
 <h2>诊断目标（$($targets.Count) 个）</h2><table><tr><th>名称</th><th>主机</th><th>分组</th></tr>$rows</table>
 <h2>诊断日志</h2><pre>$([System.Net.WebUtility]::HtmlEncode($diagText))</pre>
 <h2>审计日志</h2><pre>$([System.Net.WebUtility]::HtmlEncode($auditText))</pre>
@@ -965,3 +973,66 @@ function EA-ExportReport {
     return ("报告已导出：$path")
 }
 
+# ---------- 平台标识与未测试警告 / 一键脱敏诊断包（对标 Cloudflare Diagnostics / WinMTR） ----------
+function EA-ReadVersionSafe {
+    $p = Join-Path $script:Root 'version.json'
+    if (-not (Test-Path -LiteralPath $p)) { return $null }
+    try { return (Get-Content -LiteralPath $p -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+function EA-PlatformWarning {
+    $vf = EA-ReadVersionSafe
+    $plat = if ($vf -and $vf.PSObject.Properties['platform']) { [string]$vf.platform } else { '' }
+    $arch = [string]$env:PROCESSOR_ARCHITECTURE
+    if ($plat -eq 'win-arm64' -or $arch -eq 'ARM64') {
+        return '平台警告：开发者仅使用 Win64 平台验证，Windows ARM64 版本未经实测，遇兼容问题请到 GitHub 反馈。'
+    }
+    if ($plat -eq 'macos') {
+        return '平台警告：开发者仅使用 Win64 平台验证，macOS 版本未经实测，遇兼容问题请到 GitHub 反馈。'
+    }
+    return ''
+}
+
+function EA-BuildDiagBundle {
+    param([string]$OutDir = '')
+    if (-not $OutDir) { $OutDir = Join-Path $script:Root 'logs' }
+    if (-not (Test-Path -LiteralPath $OutDir)) { New-Item -ItemType Directory -Path $OutDir -Force | Out-Null }
+    $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+    $path = Join-Path $OutDir ("e-acc-bundle-$stamp.txt")
+    $vf = EA-ReadVersionSafe
+    $verStr = if ($vf -and $vf.version) { [string]$vf.version } else { 'unknown' }
+    $warn = EA-PlatformWarning
+    $lines = @(
+        '=== e-acc 一键诊断包（脱敏 · 仅本地生成 · 不上传） ===',
+        ("生成时间：{0}    版本：v{1}    PowerShell：{2}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $verStr, $PSVersionTable.PSVersion.ToString()),
+        ("系统：{0}    架构：{1}" -f [Environment]::OSVersion.VersionString, [string]$env:PROCESSOR_ARCHITECTURE),
+        ("平台警告：{0}" -f $(if ($warn) { $warn } else { 'Win64 主平台（开发者验证平台）' })),
+        '说明：本诊断包不含 WireGuard 私钥、隧道配置正文或任何账号凭据。',
+        ''
+    )
+    $logDir = Join-Path $script:Root 'logs'
+    foreach ($fn in @('checkup-latest.txt', 'hops-latest.txt', 'trend-latest.txt', 'diagnostics.log', 'cli.log', 'audit.log')) {
+        $fp = Join-Path $logDir $fn
+        if (Test-Path -LiteralPath $fp) {
+            $lines += ("----- $fn -----")
+            try {
+                $txt = [System.IO.File]::ReadAllText($fp, [System.Text.Encoding]::UTF8)
+                $tail = if ($txt.Length -gt 12000) { $txt.Substring($txt.Length - 12000) } else { $txt }
+                $lines += $tail.TrimEnd()
+            } catch { }
+            $lines += ''
+        }
+    }
+    $lines += '----- 诊断目标清单（仅名称与域名） -----'
+    try {
+        foreach ($tg in @((EA-GetNetworkCfg).targets | Where-Object { $_.owned -eq $true -or $_.public -eq $true })) {
+            $lines += ("  {0} | {1} | {2}" -f $tg.name, $tg.host, $tg.group)
+        }
+    } catch { }
+    $lines += ''
+    $lines += '----- TCP 全局参数（只读） -----'
+    try { $lines += (EA-RunNetshCapture -NetshArgs @('interface','tcp','show','global')) } catch { }
+    [System.IO.File]::WriteAllText($path, ($lines -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteAudit -Action 'BUILD_DIAG_BUNDLE' -Detail $path
+    return ("诊断包已生成（脱敏）：$path")
+}
