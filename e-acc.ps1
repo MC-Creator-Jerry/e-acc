@@ -23,11 +23,13 @@ if ($Command) {
             'loss'    { Write-CliOut (EA-LossTimeline -Target $Target) }
             'score'   { Write-CliOut (EA-FormatLinkScore (EA-LinkScore -Target $Target -Count $Count)) }
             'recommend' { Write-CliOut (EA-RecommendTargets -Count $Count -Group $Group) }
+            'bundle'  { Write-CliOut (EA-BuildDiagBundle) }
+            'monitor' { Write-CliOut (EA-MonitorRound -Target $Target -Count $Count) }
             'report'  {
                 $r = EA-ExportReport -OutDir $cliLogDir -Format $Format
                 Write-CliOut $r
             }
-            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/report") }
+            default   { Write-CliOut ("未知命令: $Command。可用: checkup/diag/group/hops/deep/trend/loss/score/recommend/monitor/bundle/report") }
         }
     } catch { Write-CliOut ("[错误] " + $_.Exception.Message) }
     exit 0
@@ -514,13 +516,23 @@ function New-SectionTitle([string]$Text, [int]$X, [int]$Y) {
 # ===== 每页底部品牌图（幻鹰重构 + 锋刃奇点） =====
 $script:brandImgs = @()
 try {
-    foreach ($bn in @('幻鹰重构.jpg', '锋刃奇点.jpg')) {
-        $bp = Join-Path $PSScriptRoot ('assets\' + $bn)
+    $brandDefs = @(
+        [pscustomobject]@{ Name = '幻鹰重构.jpg'; Url = 'https://phantalcon.pages.dev/' },
+        [pscustomobject]@{ Name = '锋刃奇点.jpg'; Url = '' }
+    )
+    foreach ($bd in $brandDefs) {
+        $bp = Join-Path $PSScriptRoot ('assets\' + $bd.Name)
         if (Test-Path -LiteralPath $bp) {
             $fs = [System.IO.File]::OpenRead($bp)
             try {
                 $tmp = [System.Drawing.Image]::FromStream($fs)
-                try { $script:brandImgs += (New-Object System.Drawing.Bitmap($tmp)) }
+                try {
+                    $script:brandImgs += [pscustomobject]@{
+                        Name = $bd.Name
+                        Url  = $bd.Url
+                        Image = (New-Object System.Drawing.Bitmap($tmp))
+                    }
+                }
                 finally { $tmp.Dispose() }
             } finally { $fs.Dispose() }
         }
@@ -534,7 +546,8 @@ function New-BrandFooter {
     $bar.Dock = 'Bottom'
     $bar.Height = 54
     $bar.BackColor = $UI_BG
-    foreach ($img in $script:brandImgs) {
+    foreach ($entry in $script:brandImgs) {
+        $img = $entry.Image
         if ($img.Height -le 0) { continue }
         $h = 44
         $w = [int][Math]::Round($img.Width * $h / $img.Height)
@@ -545,6 +558,16 @@ function New-BrandFooter {
         $pb.Size = New-Object System.Drawing.Size($w, $h)
         $pb.Location = New-Object System.Drawing.Point(0, 5)
         $pb.BackColor = [System.Drawing.Color]::Transparent
+        if ($entry.Url) {
+            # 与全站口径一致：点「幻鹰重构」跳 PHANTALCON 主站；「锋刃奇点」保持纯图
+            $pb.Cursor = 'Hand'
+            $brandTip = New-Object System.Windows.Forms.ToolTip
+            $brandTip.SetToolTip($pb, '点击访问 PHANTALCON 幻鹰重构主站')
+            $clickUrl = [string]$entry.Url
+            $pb.Add_Click(({ param($s, $e)
+                if ($clickUrl) { try { Start-Process -FilePath $clickUrl } catch { } }
+            }).GetNewClosure())
+        }
         $bar.Controls.Add($pb)
     }
     $bar.add_Layout({
@@ -865,7 +888,7 @@ $tabPro = New-Tab '高级诊断'
 $tabPro.Controls.Add((New-SectionTitle '深度诊断工具集' 20 16))
 $tabPro.Controls.Add((New-Label '逐跳丢包 / 延迟趋势 / 一键体检 / 分组诊断 / 阈值告警，全部只读，不碰对方服务器。' 20 42 900))
 
-$cardPro = New-Card 20 72 920 150
+$cardPro = New-Card 20 72 920 194
 $tabPro.Controls.Add($cardPro)
 $script:cmbProTargets = New-Object System.Windows.Forms.ComboBox
 $script:cmbProTargets.Location = New-Object System.Drawing.Point(16, 18)
@@ -886,10 +909,12 @@ $btnDelTgt = New-Button '删除目标' 802 60 100
 $btnScore = New-Button '链路评分' 330 104 110
 $btnRecommend = New-Button '智能选点' 448 104 110 $true
 $btnCheckCli = New-Button '命令行用法' 566 104 110
-$hintPro = New-Label '评分为本地只读计算，不转发流量。逐跳 ICMP 受限不代表链路故障。' 684 108 260
-foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnScore,$btnRecommend,$btnCheckCli)) { $cardPro.Controls.Add($b) }
+$btnBundle = New-Button '诊断包' 330 148 110
+$btnMonitor = New-Button '持续监测' 448 148 110 $true
+$hintPro = New-Label '评分为本地只读计算，不转发流量。逐跳 ICMP 受限不代表链路故障。' 566 152 360
+foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnScore,$btnRecommend,$btnCheckCli,$btnBundle,$btnMonitor)) { $cardPro.Controls.Add($b) }
 $cardPro.Controls.Add($hintPro)
-$script:outPro = New-OutputBox $tabPro 20 236 920 380
+$script:outPro = New-OutputBox $tabPro 20 280 920 336
 New-BrandFooter $tabPro | Out-Null
 
 function Get-SelectedProTarget {
@@ -980,9 +1005,7 @@ $btnAddTgt.Add_Click({
         $r = EA-AddCustomTarget -Name $parts[0].Trim() -HostName $parts[1].Trim() -Port $port -Group $grp
         Append-Text $script:outPro $r $UI_GREEN
         Refresh-ProTargets
-        $script:cmbTargets.Items.Clear()
-        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
-        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+        Refresh-LinkTargets
     } catch { Show-Error $script:outPro $_ }
 })
 $btnDelTgt.Add_Click({
@@ -992,9 +1015,7 @@ $btnDelTgt.Add_Click({
         $r = EA-RemoveCustomTarget -HostName $ans.Trim()
         Append-Text $script:outPro $r $UI_GREEN
         Refresh-ProTargets
-        $script:cmbTargets.Items.Clear()
-        foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
-        if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+        Refresh-LinkTargets
     } catch { Show-Error $script:outPro $_ }
 })
 $btnScore.Add_Click({
@@ -1009,6 +1030,23 @@ $btnRecommend.Add_Click({
     try { Append-Text $script:outPro (EA-RecommendTargets -Count 6 -Samples 6) }
     catch { Show-Error $script:outPro $_ }
 })
+$btnBundle.Add_Click({
+    Append-Text $script:outPro '正在生成脱敏诊断包（不含隧道密钥，不上传）...' $UI_WARN
+    try { Append-Text $script:outPro (EA-BuildDiagBundle) $UI_GREEN }
+    catch { Show-Error $script:outPro $_ }
+})
+$btnMonitor.Add_Click({
+    $t = Get-SelectedProTarget
+    if (-not $t) { Append-Text $script:outPro '请先选择目标。' $UI_WARN; return }
+    Append-Text $script:outPro ("正在对 $t 连续监测 10 次（间隔 2 秒，只读留证）...") $UI_WARN
+    try { Append-Text $script:outPro (EA-MonitorRound -Target $t -Count 10 -IntervalMs 2000) }
+    catch { Show-Error $script:outPro $_ }
+})
+function Refresh-LinkTargets {
+    $script:cmbTargets.Items.Clear()
+    foreach ($tg in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($tg.host) | Out-Null }
+    if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
+}
 $btnCheckCli.Add_Click({
     $exe = Join-Path $script:Root 'e-acc.ps1'
     $txt = @(
@@ -1020,14 +1058,35 @@ $btnCheckCli.Add_Click({
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command hops -Target ak.hypergryph.com',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command deep -Target www.hypergryph.com',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command trend -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command score -Target ak.hypergryph.com',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command recommend -Count 6',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command monitor -Target ak.hypergryph.com -Count 10',
+        '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command bundle',
         '  powershell -ExecutionPolicy Bypass -File "' + $exe + '" -Command report -Format html',
         '',
-        '可用命令: checkup / diag / group / hops / deep / trend / loss / report',
+        '可用命令: checkup / diag / group / hops / deep / trend / loss / score / recommend / monitor / bundle / report',
         '输出同时写入 logs\\cli.log 与 logs\\*.log，方便定时任务留痕。'
     ) -join "`n"
     Append-Text $script:outPro $txt
 })
 
+
+# 平台警告条：开发者仅验证 Win64，ARM64 / macOS 版显式提示未测试
+$platformWarn = EA-PlatformWarning
+if ($platformWarn) {
+    $warnBar = New-Object System.Windows.Forms.Panel
+    $warnBar.Dock = 'Top'
+    $warnBar.Height = 30
+    $warnBar.BackColor = [System.Drawing.Color]::FromArgb(254, 243, 199)
+    $warnLbl = New-Object System.Windows.Forms.Label
+    $warnLbl.Dock = 'Fill'
+    $warnLbl.Text = '  ' + $platformWarn
+    $warnLbl.ForeColor = [System.Drawing.Color]::FromArgb(146, 64, 14)
+    $warnLbl.Font = $FONT_UI
+    $warnLbl.TextAlign = 'MiddleLeft'
+    $warnBar.Controls.Add($warnLbl)
+    $form.Controls.Add($warnBar)
+}
 
 # 底部状态栏
 $status = New-Object System.Windows.Forms.Panel
@@ -1053,7 +1112,7 @@ $status.Controls.Add($statusAccel)
 $tabs.BringToFront()
 
 Refresh-TunnelList
-foreach ($t in @(EA-DiagTargets)) { $script:cmbTargets.Items.Add($t.host) | Out-Null }
+Refresh-LinkTargets
 Refresh-ProTargets
 if ($script:cmbTargets.Items.Count -gt 0) { $script:cmbTargets.SelectedIndex = 0 }
 foreach ($s in @(EA-GetSites)) { $script:cmbSites.Items.Add($s.name) | Out-Null }
