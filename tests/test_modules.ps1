@@ -199,4 +199,21 @@ $rec = EA-RecommendTargets -Count 3 -Samples 4
 Assert-True ($rec -match '推荐') '智能选点：给出推荐结论'
 Assert-True ($rec -match '只读' -and $rec -notmatch '请使用代理|建议开启VPN|翻墙工具') '智能选点：明确只读且不引导代理绕过'
 
+# ---- v1.8.0：logo 跳转 / 平台警告 / 诊断包 / 持续监测 / 可解释指标 ----
+Assert-True ($mainPro -match 'https://phantalcon\.pages\.dev/') '幻鹰重构 logo 跳 phantalcon 主站'
+Assert-True ($mainPro -match 'EA-PlatformWarning') '主程序含平台警告条'
+Assert-True ($mainPro -match 'EA-BuildDiagBundle') '主程序含一键诊断包入口'
+Assert-True ($mainPro -match 'EA-MonitorRound') '主程序含持续监测入口'
+Assert-True ($mainPro -match 'score / recommend / monitor / bundle') 'CLI 帮助与命令同步'
+Assert-True ((EA-PlatformWarning) -eq '') 'Win64 主平台无未测试警告'
+Assert-True ($sc.Samples -eq 6 -and $sc.Method -eq '本地 ICMP 只读') '评分输出含可解释采样口径'
+Assert-True ((EA-FormatLinkScore -S $sc) -match '采样 6 次') '评分展示样本量'
+$bundle = EA-BuildDiagBundle
+Assert-True ($bundle -match 'e-acc-bundle-' -and (Test-Path -LiteralPath (([regex]::Match($bundle, 'e-acc-bundle-\S+')).Value | ForEach-Object { Join-Path $script:Root ('logs\' + $_) }))) '一键诊断包生成成功'
+$mon = EA-MonitorRound -Target 'ak.hypergryph.com' -Count 2 -IntervalMs 50
+Assert-True ($mon -match '持续监测' -and $mon -match 'timeline.jsonl') '持续监测留证可运行'
+$coreSrc = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\modules\e-acc-core.ps1') -Raw -Encoding UTF8
+Assert-True ($coreSrc -match 'if \(\$_\.Avg -lt 0\) \{ 1000000 \}') '无响应目标排在诊断结果末尾'
+Assert-True ($coreSrc -notmatch '工具版本：v1\.4\.0') '报告版本不再写死'
+
 Write-Host 'ALL TESTS PASSED'
