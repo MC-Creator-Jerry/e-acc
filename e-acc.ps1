@@ -94,8 +94,80 @@ $UI_BORDER  = [System.Drawing.Color]::FromArgb(226,232,240)
 $UI_RED     = [System.Drawing.Color]::FromArgb(239,68,68)
 $UI_GREEN   = [System.Drawing.Color]::FromArgb(16,185,129)
 $UI_WARN    = [System.Drawing.Color]::FromArgb(245,158,11)
-$FONT_UI    = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$FONT_MONO  = New-Object System.Drawing.Font('Consolas', 10)
+# ===== DPI 自适应：布局坐标与字体统一按缩放系数放大，150% 高分屏不再挤压错位 =====
+try {
+    $gDpi = [System.Drawing.Graphics]::FromHwnd([IntPtr]::Zero)
+    $script:DPI_RAW = [double]$gDpi.DpiX / 96.0
+    $gDpi.Dispose()
+} catch { $script:DPI_RAW = 1.0 }
+if ($script:DPI_RAW -le 0) { $script:DPI_RAW = 1.0 }
+try {
+    $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
+    $fitW = [double]($wa.Width - 40) / 980.0
+    $fitH = [double]($wa.Height - 60) / 700.0
+    $fitScale = [Math]::Min($fitW, $fitH)
+} catch { $fitScale = 2.0 }
+$script:UI_SCALE = [Math]::Min($script:DPI_RAW, [Math]::Max(0.85, $fitScale))
+$script:UI_SCALE = [Math]::Round($script:UI_SCALE, 2)
+
+function New-UiFont {
+    param([double]$Px = 12, [bool]$Bold = $false, [string]$Family = 'Microsoft YaHei UI')
+    $style = if ($Bold) { [System.Drawing.FontStyle]::Bold } else { [System.Drawing.FontStyle]::Regular }
+    return New-Object System.Drawing.Font($Family, [single]($Px * $script:UI_SCALE), $style, [System.Drawing.GraphicsUnit]::Pixel)
+}
+$FONT_UI     = New-UiFont 12
+$FONT_MONO   = New-Object System.Drawing.Font('Consolas', [single](13.0 * $script:UI_SCALE), [System.Drawing.FontStyle]::Regular, [System.Drawing.GraphicsUnit]::Pixel)
+$FONT_TITLE  = New-UiFont 22 $true
+$FONT_SUB    = New-UiFont 11
+$FONT_SEC    = New-UiFont 15 $true
+$FONT_TAB    = New-UiFont 12
+$FONT_TAB_ON = New-UiFont 12 $true
+
+function Set-UiRound {
+    param($Ctrl, [int]$Radius)
+    try {
+        $r = New-Object System.Drawing.Rectangle(0, 0, [Math]::Max(1, $Ctrl.Width), [Math]::Max(1, $Ctrl.Height))
+        $d = [Math]::Min([Math]::Max(2, $Radius * 2), [Math]::Min($r.Width, $r.Height))
+        $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+        $path.AddArc($r.X, $r.Y, $d, $d, 180, 90)
+        $path.AddArc($r.Right - $d, $r.Y, $d, $d, 270, 90)
+        $path.AddArc($r.Right - $d, $r.Bottom - $d, $d, $d, 0, 90)
+        $path.AddArc($r.X, $r.Bottom - $d, $d, $d, 90, 90)
+        $path.CloseFigure()
+        $old = $Ctrl.Region
+        $Ctrl.Region = New-Object System.Drawing.Region($path)
+        if ($old) { $old.Dispose() }
+        $path.Dispose()
+    } catch { }
+}
+function Get-UiBoundsList {
+    param($Parent, $List)
+    foreach ($c in @($Parent.Controls)) {
+        [void]$List.Add([pscustomobject]@{ C = $c; L = [int]$c.Left; T = [int]$c.Top; W = [int]$c.Width; H = [int]$c.Height; Dock = [string]$c.Dock; TabPage = ($c -is [System.Windows.Forms.TabPage]) })
+        Get-UiBoundsList $c $List
+    }
+}
+function Apply-UiBoundsList {
+    param($List)
+    $sf = $script:UI_SCALE
+    foreach ($it in $List) {
+        $c = $it.C
+        if ($it.TabPage) { continue }
+        if ($it.Dock -eq 'Top' -or $it.Dock -eq 'Bottom') {
+            $c.Height = [int][Math]::Round($it.H * $sf)
+        } elseif ($it.Dock -eq 'Left' -or $it.Dock -eq 'Right') {
+            $c.Width = [int][Math]::Round($it.W * $sf)
+        } elseif ($it.Dock -eq 'Fill') {
+            # 铺满由父容器决定
+        } else {
+            $c.Location = New-Object System.Drawing.Point([int][Math]::Round($it.L * $sf), [int][Math]::Round($it.T * $sf))
+            $c.Size = New-Object System.Drawing.Size([int][Math]::Round($it.W * $sf), [int][Math]::Round($it.H * $sf))
+        }
+        if ($c -is [System.Windows.Forms.Button]) { Set-UiRound $c ([int](8 * $sf)) }
+        elseif ($c.Tag -eq 'card') { Set-UiRound $c ([int](14 * $sf)) }
+        elseif ($c.Tag -eq 'pill') { Set-UiRound $c ([int](12 * $sf)) }
+    }
+}
 
 function Save-DiagLine {
     param([string]$Text)
@@ -213,6 +285,12 @@ function Show-SettingsDialog {
     $dlg.Controls.AddRange(@($chkAccel, $chkStartup, $tip, $btnOk, $btnCancel))
     $dlg.AcceptButton = $btnOk
     $dlg.CancelButton = $btnCancel
+    try {
+        $dlgList = New-Object System.Collections.ArrayList
+        Get-UiBoundsList $dlg $dlgList
+        $dlg.Size = New-Object System.Drawing.Size([int][Math]::Round(430 * $script:UI_SCALE), [int][Math]::Round(240 * $script:UI_SCALE))
+        Apply-UiBoundsList $dlgList
+    } catch { }
     if ($dlg.ShowDialog($form) -ne 'OK') { return }
     try {
         [void](EA-SaveSettings -AutoAccelerateOnLaunch ([bool]$chkAccel.Checked) -RunAtStartup ([bool]$chkStartup.Checked))
@@ -337,90 +415,158 @@ $script:trayWatch.Start()
 # 顶部标题栏
 $header = New-Object System.Windows.Forms.Panel
 $header.Dock = 'Top'
-$header.Height = 66
+$header.Height = 76
 $header.BackColor = $UI_DARK
+$header.add_Paint({
+    param($s, $e)
+    try {
+        $br = New-Object System.Drawing.Rectangle(0, ($s.Height - 3), $s.Width, 3)
+        $gb = New-Object System.Drawing.Drawing2D.LinearGradientBrush($br, [System.Drawing.Color]::FromArgb(37, 99, 235), [System.Drawing.Color]::FromArgb(56, 189, 248), 0)
+        $e.Graphics.FillRectangle($gb, $br)
+        $gb.Dispose()
+    } catch { }
+})
 $form.Controls.Add($header)
+
+$logoBox = New-Object System.Windows.Forms.PictureBox
+$logoBox.Location = New-Object System.Drawing.Point(20, 18)
+$logoBox.Size = New-Object System.Drawing.Size(40, 40)
+$logoBox.BackColor = [System.Drawing.Color]::Transparent
+$logoBox.SizeMode = 'Zoom'
+try {
+    $logoFile = Join-Path $PSScriptRoot 'assets\e-acc-icon-512.png'
+    if (Test-Path -LiteralPath $logoFile) {
+        $fsL = [System.IO.File]::OpenRead($logoFile)
+        try {
+            $tmpL = [System.Drawing.Image]::FromStream($fsL)
+            try { $logoBox.Image = New-Object System.Drawing.Bitmap($tmpL) } finally { $tmpL.Dispose() }
+        } finally { $fsL.Dispose() }
+    }
+} catch { }
+$header.Controls.Add($logoBox)
+
 $title = New-Object System.Windows.Forms.Label
 $title.Text = 'e-acc'
-$title.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 18, [System.Drawing.FontStyle]::Bold)
+$title.Font = $FONT_TITLE
 $title.ForeColor = [System.Drawing.Color]::White
-$title.Location = New-Object System.Drawing.Point(22, 10)
-$title.Size = New-Object System.Drawing.Size(140, 28)
+$title.BackColor = [System.Drawing.Color]::Transparent
+$title.Location = New-Object System.Drawing.Point(70, 12)
+$title.Size = New-Object System.Drawing.Size(170, 34)
 $header.Controls.Add($title)
+
 $subtitle = New-Object System.Windows.Forms.Label
-$subtitle.Text = '授权网络工具箱  ·  本地运行'
-$subtitle.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
-$subtitle.Location = New-Object System.Drawing.Point(22, 40)
-$subtitle.Size = New-Object System.Drawing.Size(330, 20)
+$subtitle.Text = '授权网络工具箱  ·  本地运行  ·  只读诊断'
+$subtitle.Font = $FONT_SUB
+$subtitle.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+$subtitle.BackColor = [System.Drawing.Color]::Transparent
+$subtitle.Location = New-Object System.Drawing.Point(70, 47)
+$subtitle.Size = New-Object System.Drawing.Size(360, 20)
 $header.Controls.Add($subtitle)
-$badge = New-Object System.Windows.Forms.Label
-$badge.Text = '只读诊断 · 不代理'
-$badge.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$badge.ForeColor = [System.Drawing.Color]::FromArgb(167,243,208)
-$badge.BackColor = [System.Drawing.Color]::FromArgb(30,58,50)
-$badge.Location = New-Object System.Drawing.Point(820, 22)
-$badge.Size = New-Object System.Drawing.Size(140, 24)
-$badge.Anchor = 'Top,Right'
-$badge.TextAlign = 'MiddleCenter'
-$header.Controls.Add($badge)
 
 $ver = EA-GetVersionFile
 $verLabel = New-Object System.Windows.Forms.Label
 $verLabel.Text = 'v' + $ver.version
-$verLabel.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 9)
-$verLabel.ForeColor = [System.Drawing.Color]::FromArgb(156,163,175)
-$verLabel.Location = New-Object System.Drawing.Point(665, 24)
-$verLabel.Size = New-Object System.Drawing.Size(45, 20)
+$verLabel.Font = $FONT_SUB
+$verLabel.ForeColor = [System.Drawing.Color]::FromArgb(148, 163, 184)
+$verLabel.BackColor = [System.Drawing.Color]::Transparent
+$verLabel.Location = New-Object System.Drawing.Point(670, 26)
+$verLabel.Size = New-Object System.Drawing.Size(52, 22)
 $verLabel.Anchor = 'Top,Right'
 $verLabel.TextAlign = 'MiddleRight'
 $header.Controls.Add($verLabel)
-$btnUpdate = New-Object System.Windows.Forms.Button
-$btnUpdate.Text = '检查更新'
-$btnUpdate.Location = New-Object System.Drawing.Point(720, 18)
-$btnUpdate.Size = New-Object System.Drawing.Size(90, 30)
-$btnUpdate.Anchor = 'Top,Right'
-$btnUpdate.FlatStyle = 'Flat'
-$btnUpdate.Font = $FONT_UI
-$btnUpdate.Cursor = 'Hand'
-$btnUpdate.BackColor = [System.Drawing.Color]::FromArgb(55,65,81)
-$btnUpdate.ForeColor = [System.Drawing.Color]::White
-$btnUpdate.FlatAppearance.BorderSize = 0
-$btnUpdate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75,85,105)
-$header.Controls.Add($btnUpdate)
+
+$badge = New-Object System.Windows.Forms.Label
+$badge.Text = '只读诊断 · 不代理'
+$badge.Font = $FONT_SUB
+$badge.ForeColor = [System.Drawing.Color]::FromArgb(167, 243, 208)
+$badge.BackColor = [System.Drawing.Color]::FromArgb(22, 101, 52)
+$badge.Location = New-Object System.Drawing.Point(820, 20)
+$badge.Size = New-Object System.Drawing.Size(132, 28)
+$badge.Anchor = 'Top,Right'
+$badge.TextAlign = 'MiddleCenter'
+$badge.Tag = 'pill'
+$header.Controls.Add($badge)
 
 $btnQuickAccel = New-Object System.Windows.Forms.Button
 $btnQuickAccel.Text = '一键开启加速'
-$btnQuickAccel.Location = New-Object System.Drawing.Point(480, 18)
-$btnQuickAccel.Size = New-Object System.Drawing.Size(110, 30)
+$btnQuickAccel.Location = New-Object System.Drawing.Point(468, 18)
+$btnQuickAccel.Size = New-Object System.Drawing.Size(124, 32)
 $btnQuickAccel.Anchor = 'Top,Right'
 $btnQuickAccel.FlatStyle = 'Flat'
 $btnQuickAccel.BackColor = $UI_PRIMARY
 $btnQuickAccel.ForeColor = [System.Drawing.Color]::White
 $btnQuickAccel.FlatAppearance.BorderSize = 0
 $btnQuickAccel.FlatAppearance.MouseOverBackColor = $UI_PRIM_HV
+$btnQuickAccel.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(29, 78, 216)
 $btnQuickAccel.Font = $FONT_UI
 $btnQuickAccel.Cursor = 'Hand'
 $header.Controls.Add($btnQuickAccel)
+
 $btnSettings = New-Object System.Windows.Forms.Button
 $btnSettings.Text = '设置'
-$btnSettings.Location = New-Object System.Drawing.Point(595, 18)
-$btnSettings.Size = New-Object System.Drawing.Size(60, 30)
+$btnSettings.Location = New-Object System.Drawing.Point(600, 18)
+$btnSettings.Size = New-Object System.Drawing.Size(64, 32)
 $btnSettings.Anchor = 'Top,Right'
 $btnSettings.FlatStyle = 'Flat'
-$btnSettings.BackColor = [System.Drawing.Color]::FromArgb(55,65,81)
+$btnSettings.BackColor = [System.Drawing.Color]::FromArgb(55, 65, 81)
 $btnSettings.ForeColor = [System.Drawing.Color]::White
 $btnSettings.FlatAppearance.BorderSize = 0
-$btnSettings.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75,85,105)
+$btnSettings.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75, 85, 99)
+$btnSettings.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(31, 41, 55)
 $btnSettings.Font = $FONT_UI
 $btnSettings.Cursor = 'Hand'
 $header.Controls.Add($btnSettings)
+
+$btnUpdate = New-Object System.Windows.Forms.Button
+$btnUpdate.Text = '检查更新'
+$btnUpdate.Location = New-Object System.Drawing.Point(724, 18)
+$btnUpdate.Size = New-Object System.Drawing.Size(88, 32)
+$btnUpdate.Anchor = 'Top,Right'
+$btnUpdate.FlatStyle = 'Flat'
+$btnUpdate.Font = $FONT_UI
+$btnUpdate.Cursor = 'Hand'
+$btnUpdate.BackColor = [System.Drawing.Color]::FromArgb(55, 65, 81)
+$btnUpdate.ForeColor = [System.Drawing.Color]::White
+$btnUpdate.FlatAppearance.BorderSize = 0
+$btnUpdate.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(75, 85, 105)
+$btnUpdate.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(31, 41, 55)
+$header.Controls.Add($btnUpdate)
 
 
 $tabs = New-Object System.Windows.Forms.TabControl
 $tabs.Dock = 'Fill'
 $tabs.Font = $FONT_UI
-$tabs.Padding = New-Object System.Drawing.Point(12, 6)
+$tabs.Padding = New-Object System.Drawing.Point(16, 8)
+$tabs.BackColor = [System.Drawing.Color]::White
+$tabs.DrawMode = [System.Windows.Forms.TabDrawMode]::OwnerDrawFixed
+$tabs.SizeMode = [System.Windows.Forms.TabSizeMode]::Fixed
+$tabs.ItemSize = New-Object System.Drawing.Size(104, 38)
+$tabs.Add_DrawItem({
+    param($s, $e)
+    try {
+        $idx = $e.Index
+        if ($idx -lt 0 -or $idx -ge $s.TabPages.Count) { return }
+        $g = $e.Graphics
+        $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $sel = ($idx -eq $s.SelectedIndex)
+        $bgBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)
+        $g.FillRectangle($bgBrush, $e.Bounds)
+        $bgBrush.Dispose()
+        $font = if ($sel) { $FONT_TAB_ON } else { $FONT_TAB }
+        $col = if ($sel) { $UI_PRIMARY } else { $UI_SUB }
+        $txtRect = New-Object System.Drawing.Rectangle($e.Bounds.X, $e.Bounds.Y, $e.Bounds.Width, ($e.Bounds.Height - [int](4 * $script:UI_SCALE)))
+        [System.Windows.Forms.TextRenderer]::DrawText($g, $s.TabPages[$idx].Text, $font, $txtRect, $col, ([System.Windows.Forms.TextFormatFlags]::HorizontalCenter -bor [System.Windows.Forms.TextFormatFlags]::VerticalCenter))
+        if ($sel) {
+            $barH = [Math]::Max(2, [int](3 * $script:UI_SCALE))
+            $barW = [int]($e.Bounds.Width * 0.46)
+            $bx = $e.Bounds.X + [int](($e.Bounds.Width - $barW) / 2)
+            $by = $e.Bounds.Bottom - $barH - [int](3 * $script:UI_SCALE)
+            $bb = New-Object System.Drawing.SolidBrush($UI_PRIMARY)
+            $g.FillRectangle($bb, $bx, $by, $barW, $barH)
+            $bb.Dispose()
+        }
+    } catch { }
+})
 $form.Controls.Add($tabs)
 
 function New-Tab([string]$Text) {
@@ -498,13 +644,25 @@ function New-Card([int]$X, [int]$Y, [int]$W, [int]$H) {
     $c.Location = New-Object System.Drawing.Point($X, $Y)
     $c.Size = New-Object System.Drawing.Size($W, $H)
     $c.BackColor = $UI_CARD
-    # 自绘浅灰描边：FixedSingle 的系统深色边框在浅色主题里太突兀
+    $c.Tag = 'card'
+    # 自绘圆角浅灰描边：现代卡片观感，避免 FixedSingle 的深色硬边
     $c.add_Paint({
         param($s, $e)
-        $pen = New-Object System.Drawing.Pen($UI_BORDER, 1)
         try {
-            $e.Graphics.DrawRectangle($pen, (New-Object System.Drawing.Rectangle(0, 0, ($s.Width - 1), ($s.Height - 1))))
-        } finally { $pen.Dispose() }
+            $g = $e.Graphics
+            $g.SmoothingMode = [System.Drawing.Drawing2D.SmoothingMode]::AntiAlias
+            $rad = [int](14 * $script:UI_SCALE)
+            $rect = New-Object System.Drawing.Rectangle(0, 0, ($s.Width - 1), ($s.Height - 1))
+            $d = [Math]::Min([Math]::Max(2, $rad * 2), [Math]::Min($rect.Width, $rect.Height))
+            $path = New-Object System.Drawing.Drawing2D.GraphicsPath
+            $path.AddArc($rect.X, $rect.Y, $d, $d, 180, 90)
+            $path.AddArc($rect.Right - $d, $rect.Y, $d, $d, 270, 90)
+            $path.AddArc($rect.Right - $d, $rect.Bottom - $d, $d, $d, 0, 90)
+            $path.AddArc($rect.X, $rect.Bottom - $d, $d, $d, 90, 90)
+            $path.CloseFigure()
+            $pen = New-Object System.Drawing.Pen($UI_BORDER, 1)
+            try { $g.DrawPath($pen, $path) } finally { $pen.Dispose(); $path.Dispose() }
+        } catch { }
     })
     return $c
 }
@@ -523,7 +681,7 @@ function New-SectionTitle([string]$Text, [int]$X, [int]$Y) {
     $l.Location = New-Object System.Drawing.Point($X, $Y)
     $l.Size = New-Object System.Drawing.Size(600, 24)
     $l.ForeColor = $UI_DARK
-    $l.Font = New-Object System.Drawing.Font('Microsoft YaHei UI', 11, [System.Drawing.FontStyle]::Bold)
+    $l.Font = $FONT_SEC
     return $l
 }
 
@@ -563,14 +721,16 @@ function New-BrandFooter {
     foreach ($entry in $script:brandImgs) {
         $img = $entry.Image
         if ($img.Height -le 0) { continue }
-        $h = 44
+        $sfFooter = $script:UI_SCALE
+        $h = [int](44 * $sfFooter)
         $w = [int][Math]::Round($img.Width * $h / $img.Height)
-        if ($w -gt 250) { $w = 250 }
+        $wMax = [int](250 * $sfFooter)
+        if ($w -gt $wMax) { $w = $wMax }
         $pb = New-Object System.Windows.Forms.PictureBox
         $pb.Image = $img
         $pb.SizeMode = 'Zoom'
         $pb.Size = New-Object System.Drawing.Size($w, $h)
-        $pb.Location = New-Object System.Drawing.Point(0, 5)
+        $pb.Location = New-Object System.Drawing.Point(0, [int](5 * $script:UI_SCALE))
         $pb.BackColor = [System.Drawing.Color]::Transparent
         if ($entry.Url) {
             # 与全站口径一致：点「幻鹰重构」跳 PHANTALCON 主站；「锋刃奇点」保持纯图
@@ -586,7 +746,7 @@ function New-BrandFooter {
     }
     $bar.add_Layout({
         param($s, $e)
-        $gap = 18
+        $gap = [int](18 * $script:UI_SCALE)
         $total = 0
         foreach ($c in $s.Controls) { $total += $c.Width }
         if ($s.Controls.Count -gt 1) { $total += $gap * ($s.Controls.Count - 1) }
@@ -614,7 +774,7 @@ $script:lstTunnels.BorderStyle = 'FixedSingle'
 $cardTunnel.Controls.Add($script:lstTunnels)
 $btnImport = New-Button '导入配置' 456 20 120
 $btnAuthorize = New-Button '标记授权' 586 20 120
-$btnConnect = New-Button '连接' 716 20 90 $true
+$btnConnect = New-Button '连接' 716 20 90 34 $true
 $btnDisconnect = New-Button '断开' 816 20 90
 $btnStatus = New-Button '查看状态' 456 66 120
 $btnRefreshT = New-Button '刷新列表' 586 66 120
@@ -671,24 +831,24 @@ $script:cmbTargets.Size = New-Object System.Drawing.Size(360, 32)
 $script:cmbTargets.DropDownStyle = 'DropDownList'
 $script:cmbTargets.Font = $FONT_UI
 $cardLink.Controls.Add($script:cmbTargets)
-$btnPing = New-Button '测延迟' 390 16 100 $true
+$btnPing = New-Button '测延迟' 390 16 100 34 $true
 $btnPort = New-Button '测端口' 500 16 100
 $btnDns = New-Button '优选DNS' 610 16 100
 $btnMtu = New-Button '探测MTU' 720 16 100
 $btnAdvice = New-Button 'TCP建议' 830 16 78
-$btnAll = New-Button '全站诊断（鹰角优先）' 390 60 160 $true
-$btnApply = New-Button '应用TCP调优' 560 60 140
-$btnLog = New-Button '诊断记录' 710 60 120
-$btnRestore = New-Button '恢复TCP默认' 840 60 100
-$btnAccel = New-Button '开启加速' 390 104 140 $true
+$btnAll = New-Button '全站诊断（鹰角优先）' 390 60 150 34 $true
+$btnApply = New-Button '应用TCP调优' 550 60 130
+$btnLog = New-Button '诊断记录' 690 60 110
+$btnRestore = New-Button '恢复TCP默认' 810 60 100
+$btnAccel = New-Button '开启加速' 390 104 140 34 $true
 $btnWall = New-Button '网络限制检测' 540 104 140
 $btnTrace = New-Button '路由追踪' 20 148 110
 $btnStats = New-Button 'Ping质量' 140 148 110
 $btnDnsBm = New-Button 'DNS基准' 260 148 110
 $btnConns = New-Button '本机连接' 380 148 110
-$btnExport = New-Button '导出报告' 500 148 110 $true
-$hintMore = New-Label '对标同类工具：路由追踪/丢包抖动/DNS基准/连接表/报告导出，全部只读' 620 152 300
-$hintAccel = New-Label '加速=DNS预热+本机调优+授权隧道；检测=只读探测，不绕过限制' 690 108 250
+$btnExport = New-Button '导出报告' 500 148 110 34 $true
+$hintMore = New-Label '全部只读 · 不修改系统、不代理流量' 620 156 290
+$hintAccel = New-Label '加速仅限授权范围内' 690 110 210
 foreach ($b in @($btnPing,$btnPort,$btnDns,$btnMtu,$btnAdvice,$btnAll,$btnApply,$btnLog,$btnRestore,$btnAccel,$btnWall,$btnTrace,$btnStats,$btnDnsBm,$btnConns,$btnExport)) { $cardLink.Controls.Add($b) }
 $cardLink.Controls.Add($hintAccel)
 $cardLink.Controls.Add($hintMore)
@@ -850,7 +1010,7 @@ $script:cmbSites.Size = New-Object System.Drawing.Size(360, 32)
 $script:cmbSites.DropDownStyle = 'DropDownList'
 $script:cmbSites.Font = $FONT_UI
 $cardSite.Controls.Add($script:cmbSites)
-$btnScan = New-Button '扫描已装软件' 390 26 140 $true
+$btnScan = New-Button '扫描已装软件' 390 26 140 34 $true
 $btnAddTargets = New-Button '加入诊断清单' 540 26 140
 $btnGen = New-Button '生成加速配置' 690 26 120
 $btnSave = New-Button '保存到文件' 820 26 90
@@ -960,22 +1120,22 @@ $script:cmbProTargets.Size = New-Object System.Drawing.Size(300, 32)
 $script:cmbProTargets.DropDownStyle = 'DropDownList'
 $script:cmbProTargets.Font = $FONT_UI
 $cardPro.Controls.Add($script:cmbProTargets)
-$btnHops = New-Button '逐跳丢包' 330 16 110 $true
+$btnHops = New-Button '逐跳丢包' 330 16 110 34 $true
 $btnDeep = New-Button '深度探测' 448 16 110
 $btnTrend = New-Button '延迟趋势' 566 16 110
 $btnLoss = New-Button '丢包分布' 684 16 110
-$btnCheckup = New-Button '一键体检' 802 16 100 $true
+$btnCheckup = New-Button '一键体检' 802 16 100 34 $true
 $btnGroupDiag = New-Button '分组诊断' 330 60 110
 $btnAlertSet = New-Button '告警阈值' 448 60 110
 $btnAlertTest = New-Button '阈值测试' 566 60 110
 $btnAddTgt = New-Button '添加目标' 684 60 110
 $btnDelTgt = New-Button '删除目标' 802 60 100
 $btnScore = New-Button '链路评分' 330 104 110
-$btnRecommend = New-Button '智能选点' 448 104 110 $true
+$btnRecommend = New-Button '智能选点' 448 104 110 34 $true
 $btnCheckCli = New-Button '命令行用法' 566 104 110
 $btnBundle = New-Button '诊断包' 330 148 110
-$btnMonitor = New-Button '持续监测' 448 148 110 $true
-$hintPro = New-Label '评分为本地只读计算，不转发流量。逐跳 ICMP 受限不代表链路故障。' 566 152 360
+$btnMonitor = New-Button '持续监测' 448 148 110 34 $true
+$hintPro = New-Label '本地只读评分，不转发流量' 566 156 240
 foreach ($b in @($btnHops,$btnDeep,$btnTrend,$btnLoss,$btnCheckup,$btnGroupDiag,$btnAlertSet,$btnAlertTest,$btnAddTgt,$btnDelTgt,$btnScore,$btnRecommend,$btnCheckCli,$btnBundle,$btnMonitor)) { $cardPro.Controls.Add($b) }
 $cardPro.Controls.Add($hintPro)
 $script:outPro = New-OutputBox $tabPro 20 280 920 336
@@ -1159,7 +1319,7 @@ $script:cmbNetTargets.Size = New-Object System.Drawing.Size(300, 32)
 $script:cmbNetTargets.DropDownStyle = 'DropDownList'
 $script:cmbNetTargets.Font = $FONT_UI
 $cardNet.Controls.Add($script:cmbNetTargets)
-$btnNetInfo = New-Button '网络概览' 330 16 110 $true
+$btnNetInfo = New-Button '网络概览' 330 16 110 34 $true
 $btnWifi = New-Button '无线信息' 448 16 110
 $btnGateway = New-Button '网关体检' 566 16 110
 $btnThroughput = New-Button '网卡吞吐' 684 16 110
@@ -1248,6 +1408,17 @@ $statusAccel.Width = 260
 $statusAccel.TextAlign = 'MiddleRight'
 $status.Controls.Add($statusAccel)
 $tabs.BringToFront()
+
+# ===== 应用 DPI 缩放：先记录 96-DPI 基准边界，放大窗体，再统一套用缩放后的边界 =====
+try {
+    $sfUi = $script:UI_SCALE
+    $uiBounds = New-Object System.Collections.ArrayList
+    Get-UiBoundsList $form $uiBounds
+    $form.Size = New-Object System.Drawing.Size([int][Math]::Round(980 * $sfUi), [int][Math]::Round(700 * $sfUi))
+    $form.MinimumSize = New-Object System.Drawing.Size([int][Math]::Round(860 * $sfUi), [int][Math]::Round(600 * $sfUi))
+    Apply-UiBoundsList $uiBounds
+    $tabs.ItemSize = New-Object System.Drawing.Size([int][Math]::Round(104 * $sfUi), [int][Math]::Round(38 * $sfUi))
+} catch { }
 
 Refresh-TunnelList
 Refresh-LinkTargets
