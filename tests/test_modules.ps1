@@ -298,4 +298,12 @@ Assert-True ($mainPro -match '扫描中…') 'GUI 扫描期间按钮显示进行
 Assert-True ($coreSrc -match 'appscan-latest\.txt') '诊断包收录 appscan-latest.txt'
 Assert-True ($mainPro -match "modules\\e-acc-appscan\.ps1") 'CLI 模式已加载 appscan 模块'
 
+# ---- v1.9.2：界面 DPI 适配与主按钮修复 ----
+Assert-True ($mainPro -match 'function New-UiFont') '界面含像素字体助手（DPI 字体缩放）'
+Assert-True ($mainPro -match 'Get-UiBoundsList' -and $mainPro -match 'Apply-UiBoundsList') '界面缩放先记录边界再统一套用'
+Assert-True ($mainPro -notmatch 'New-Button ''[^'']+'' \d+ \d+ \d+ \$true') '不存在把 $true 当作按钮高度的错误调用'
+Assert-True ($mainPro -match 'DrawMode = \[System\.Windows\.Forms\.TabDrawMode\]::OwnerDrawFixed') '标签页自绘美化存在'
+Assert-True ($mainPro -match 'function Set-UiRound' -and $mainPro -match 'function Apply-UiBoundsList') '圆角绘制辅助存在'
+Assert-True ($mainPro -match 'UI_SCALE') '存在统一缩放系数'
+
 Write-Host 'ALL TESTS PASSED'
