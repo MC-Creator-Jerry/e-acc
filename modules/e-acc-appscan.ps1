@@ -217,7 +217,7 @@ function EA-SaveAppScan {
         if (-not $logPath) { return }
         $dir = Split-Path -Parent $logPath
         if (-not (Test-Path -LiteralPath $dir)) { return }
-        [System.IO.File]::WriteAllText((Join-Path $dir 'appscan-latest.txt'), $Text, (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteUtf8NoBom -Path (Join-Path $dir 'appscan-latest.txt') -Text $Text
     } catch { }
 }
 
