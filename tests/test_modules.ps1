@@ -306,4 +306,23 @@ Assert-True ($mainPro -match 'DrawMode = \[System\.Windows\.Forms\.TabDrawMode\]
 Assert-True ($mainPro -match 'function Set-UiRound' -and $mainPro -match 'function Apply-UiBoundsList') '圆角绘制辅助存在'
 Assert-True ($mainPro -match 'UI_SCALE') '存在统一缩放系数'
 
+# ---- v1.9.3：全链路代码优化（统计单遍历 / 配置缓存 / 落盘统一入口 / 趋势并发采样） ----
+Assert-True ((Get-Command EA-SampleStats -ErrorAction SilentlyContinue) -ne $null) '采样统计单遍历助手存在'
+$sst = EA-SampleStats -Samples @(10, 20, 30)
+Assert-True ($sst.Avg -eq 20 -and $sst.Min -eq 10 -and $sst.Max -eq 30 -and $sst.Jitter -eq 10) '采样统计单遍历结果正确（avg/min/max/jitter）'
+Assert-True ((EA-SampleStats -Samples @()).N -eq 0) '空样本统计安全返回'
+Assert-True ((Get-Command EA-WriteUtf8NoBom -ErrorAction SilentlyContinue) -ne $null) '落盘统一入口存在'
+Assert-True ((Get-Command EA-InvalidateNetworkCfg -ErrorAction SilentlyContinue) -ne $null) '配置缓存失效函数存在'
+# 配置缓存正确性：写入后必须立即读到（缓存失效回归测试）
+$addT = EA-AddCustomTarget -Name '缓存验证' -HostName 'cache-check-acc.invalid' -Port 443 -Group '测试'
+# 注意：PS5.1 里 (返回单个 PSCustomObject 的管道).Count 为空，必须用 @() 包裹再取 Count
+Assert-True (@(@(EA-GetNetworkCfg).targets | Where-Object { $_.host -eq 'cache-check-acc.invalid' }).Count -eq 1) '写入目标后配置缓存立即失效（能读到新目标）'
+$null = EA-RemoveCustomTarget -HostName 'cache-check-acc.invalid'
+Assert-True (@(@(EA-GetNetworkCfg).targets | Where-Object { $_.host -eq 'cache-check-acc.invalid' }).Count -eq 0) '删除目标后缓存同样立即失效'
+Assert-True ($coreSrc -match 'function EA-SampleStats' -and $coreSrc -match 'EA-InvalidateNetworkCfg') '核心模块含统计助手与缓存失效'
+$trendStagger = EA-LatencyTrend -Target 'ak.hypergryph.com' -Samples 3 -IntervalMs 50
+Assert-True ($trendStagger -match '走势') '延迟趋势（错峰并发采样）仍可运行'
+Assert-True ($coreSrc -match 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings') '注册表代理路径改为标准反斜杠写法'
+Assert-True ($appMod -match 'EA-WriteUtf8NoBom') '扫描落盘走统一入口'
+
 Write-Host 'ALL TESTS PASSED'
