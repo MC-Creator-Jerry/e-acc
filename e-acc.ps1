@@ -899,23 +899,22 @@ $btnApply.Add_Click({
 
 $script:accOn = $false
 function Update-AccelHint {
+    # 状态文件只读一次：卡片提示与状态栏共用同一份结果，少一次磁盘 IO（v1.9.3）
     $fallback = '加速=DNS预热+本机调优+授权隧道；检测=只读探测，不绕过限制'
+    $st = $null
+    try { $st = EA-GetAccelStatus } catch { $st = $null }
+    if ($st -and $st.enabled) {
+        $hintAccel.Text = ("已加速 · 预热 {0} 域名 · {1} ms · {2}" -f $st.dnsWarmed, $st.afterMs, $st.time)
+    } elseif ($st) {
+        $hintAccel.Text = ("上次加速已关闭（{0}）" -f $st.time)
+    } else {
+        $hintAccel.Text = $fallback
+    }
     try {
-        $st = EA-GetAccelStatus
-        if ($script:accOn -and $st -and $st.enabled) {
-            $hintAccel.Text = ("已加速 · 预热 {0} 域名 · {1} ms · {2}" -f $st.dnsWarmed, $st.afterMs, $st.time)
-        } elseif ($st -and -not $st.enabled) {
-            $hintAccel.Text = ("上次加速已关闭（{0}）" -f $st.time)
-        } else {
-            $hintAccel.Text = $fallback
-        }
-    } catch { $hintAccel.Text = $fallback }
-    try {
-        $st2 = EA-GetAccelStatus
-        if ($script:accOn -and $st2 -and $st2.enabled -and $st2.afterMs -ge 0) {
-            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名 · {1} ms" -f $st2.dnsWarmed, $st2.afterMs)
-        } elseif ($script:accOn -and $st2 -and $st2.enabled) {
-            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名" -f $st2.dnsWarmed)
+        if ($script:accOn -and $st -and $st.enabled -and $st.afterMs -ge 0) {
+            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名 · {1} ms" -f $st.dnsWarmed, $st.afterMs)
+        } elseif ($script:accOn -and $st -and $st.enabled) {
+            $statusAccel.Text = ("加速运行中 · 预热 {0} 域名" -f $st.dnsWarmed)
         } else {
             $statusAccel.Text = ''
         }
