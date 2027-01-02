@@ -10,7 +10,7 @@ function EA-SaveNetDiag {
     try {
         $dir = Split-Path -Parent $EA_LOG_PATH
         if (-not (Test-Path -LiteralPath $dir)) { return }
-        [System.IO.File]::WriteAllText((Join-Path $dir $FileName), $Text, (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteUtf8NoBom -Path (Join-Path $dir $FileName) -Text $Text
     } catch { }
 }
 
@@ -221,14 +221,8 @@ function EA-PingSummary {
     } finally { try { $ping.Dispose() } catch { } }
     $avg = -1; $min = -1; $max = -1; $jit = 0
     if ($vals.Count -gt 0) {
-        $avg = [math]::Round((($vals | Measure-Object -Average).Average), 1)
-        $min = ($vals | Measure-Object -Minimum).Minimum
-        $max = ($vals | Measure-Object -Maximum).Maximum
-        if ($vals.Count -gt 1) {
-            $sum = 0
-            for ($i = 1; $i -lt $vals.Count; $i++) { $sum += [math]::Abs($vals[$i] - $vals[$i - 1]) }
-            $jit = [math]::Round($sum / ($vals.Count - 1), 1)
-        }
+        $stSum = EA-SampleStats -Samples $vals
+        $avg = $stSum.Avg; $min = $stSum.Min; $max = $stSum.Max; $jit = $stSum.Jitter
     }
     return [pscustomobject]@{ Host = $HostName; Sent = $Count; Recv = $ok; LossPct = [math]::Round((100.0 * $lost) / $Count, 1); Avg = $avg; Min = $min; Max = $max; Jitter = $jit }
 }
