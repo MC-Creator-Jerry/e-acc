@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """e-acc macOS edition - read-only link diagnostics and local link scoring.
 
@@ -19,7 +19,7 @@ import sys
 import time
 import webbrowser
 
-VERSION = "1.9.2"
+VERSION = "1.9.3"
 PHANTALCON_URL = "https://phantalcon.pages.dev/"
 PLATFORM_WARNING = (
     "平台警告：开发者仅使用 Win64 平台验证，macOS 版本未经实测，"
