@@ -18,13 +18,15 @@ function EA-TraceHops {
     param([string]$Target, [int]$Probes = 4, [int]$MaxHops = 20, [int]$TimeoutMs = 900, [switch]$AsObject)
     EA-AssertDiag -HostName $Target | Out-Null
     $ping = New-Object System.Net.NetworkInformation.Ping
+    # PingOptions / 探测缓冲区提到循环外复用：每跳重建纯属浪费
+    $opts = New-Object System.Net.NetworkInformation.PingOptions
+    $opts.DontFragment = $false
+    $buf = New-Object byte[] 32
     $targetIps = @()
     try { $targetIps = @([Net.Dns]::GetHostAddresses($Target) | ForEach-Object { $_.IPAddressToString }) } catch { }
     $rows = @()
     for ($ttl = 1; $ttl -le $MaxHops; $ttl++) {
-        $opts = New-Object System.Net.NetworkInformation.PingOptions
         $opts.TTL = $ttl
-        $buf = New-Object byte[] 32
         $samples = @()
         $lost = 0
         $addr = ''
@@ -40,11 +42,8 @@ function EA-TraceHops {
         $lossPct = [math]::Round((100.0 * $lost) / $Probes, 1)
         $avg = -1; $min = -1; $max = -1; $jit = 0
         if ($samples.Count -gt 0) {
-            $avg = [math]::Round((($samples | Measure-Object -Average).Average), 1)
-            $min = ($samples | Measure-Object -Minimum).Minimum
-            $max = ($samples | Measure-Object -Maximum).Maximum
-            for ($i = 1; $i -lt $samples.Count; $i++) { $jit += [math]::Abs($samples[$i] - $samples[$i - 1]) }
-            $jit = [math]::Round($jit / ($samples.Count - 1), 1)
+            $stHop = EA-SampleStats -Samples $samples
+            $avg = $stHop.Avg; $min = $stHop.Min; $max = $stHop.Max; $jit = $stHop.Jitter
         }
         $name = $addr
         if ($addr -and -not ($targetIps -contains $addr)) {
@@ -72,7 +71,7 @@ function EA-TraceHops {
     if ($bottleneck) { $lines += ("瓶颈提示：$bottleneck。中间跳不回 ICMP 不等于丢包，以最后一跳为准。") }
     else { $lines += '瓶颈提示：未发现明显高丢包/高延迟跳；中间跳无响应多为 ICMP 限速，非链路故障。' }
     $text = ($lines -join "`n")
-    try { [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent $EA_LOG_PATH) 'hops-latest.txt'), $text, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    try { EA-WriteUtf8NoBom -Path (Join-Path (Split-Path -Parent $EA_LOG_PATH) 'hops-latest.txt') -Text $text } catch { }
     return $text
 }
 
@@ -95,11 +94,24 @@ function EA-DeepProbe {
 function EA-LatencyTrend {
     param([string]$Target, [int]$Samples = 12, [int]$IntervalMs = 500, [switch]$AsObject)
     EA-AssertDiag -HostName $Target | Out-Null
+    # 错峰并发采样（v1.9.3）：样本按间隔异步发出、统一收结果，
+    # 弱网下总耗时约等于「(Samples-1)*间隔 + 单次超时」而非逐样本累加超时
     $pts = @()
+    $pending = @()
     for ($i = 0; $i -lt $Samples; $i++) {
-        $r = EA-ProbePing -HostName $Target -TimeoutMs 1200
-        $pts += [pscustomobject]@{ Index = $i + 1; Ms = $r.Ms; Ok = $r.Ok; At = (Get-Date -Format 'HH:mm:ss') }
-        if ($i -lt $Samples - 1) { Start-Sleep -Milliseconds $IntervalMs }
+        try {
+            $pOne = New-Object System.Net.NetworkInformation.Ping
+            $pending += [pscustomobject]@{ Idx = $i + 1; At = (Get-Date -Format 'HH:mm:ss'); Task = $pOne.SendPingAsync($Target, 1200) }
+        } catch { }
+        if ($i -lt $Samples - 1 -and $IntervalMs -gt 0) { Start-Sleep -Milliseconds $IntervalMs }
+    }
+    foreach ($p in $pending) {
+        $ok = $false; $ms = -1
+        try {
+            $r = $p.Task.GetAwaiter().GetResult()
+            if ($r.Status -eq 'Success') { $ok = $true; $ms = [long]$r.RoundtripTime }
+        } catch { }
+        $pts += [pscustomobject]@{ Index = $p.Idx; Ms = $ms; Ok = $ok; At = $p.At }
     }
     if ($AsObject) { return $pts }
     $good = @($pts | Where-Object { $_.Ok })
@@ -107,7 +119,7 @@ function EA-LatencyTrend {
     if ($good.Count -eq 0) {
         $lines += '全部丢包：主机不可达或禁 ICMP。'
         $text = ($lines -join "`n")
-        try { [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent $EA_LOG_PATH) 'trend-latest.txt'), $text, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+        try { EA-WriteUtf8NoBom -Path (Join-Path (Split-Path -Parent $EA_LOG_PATH) 'trend-latest.txt') -Text $text } catch { }
         return $text
     }
     $maxMs = ($good | Measure-Object -Property Ms -Maximum).Maximum
@@ -122,8 +134,9 @@ function EA-LatencyTrend {
             $spark += [string]$blocks[$idx]
         } else { $spark += '*' }
     }
-    $avg = [math]::Round((($good | Measure-Object -Property Ms -Average).Average), 1)
-    $minMs = ($good | Measure-Object -Property Ms -Minimum).Minimum
+    $msStats = $good | Measure-Object -Property Ms -Average -Minimum
+    $avg = [math]::Round($msStats.Average, 1)
+    $minMs = $msStats.Minimum
     $worst = $good | Sort-Object -Property Ms -Descending | Select-Object -First 1
     $lines += ("走势：{0}" -f $spark)
     $lossCount = $pts.Count - $good.Count
@@ -131,7 +144,7 @@ function EA-LatencyTrend {
     $lines += ("最差样本：第 {0} 个（{1}），约 {2} ms 处" -f $worst.Index, $worst.At, ($worst.Index * $IntervalMs))
     $lines += '说明：走势图每格代表一个样本，* 为丢包；间歇性抖动看最差样本时刻。'
     $text = ($lines -join "`n")
-    try { [System.IO.File]::WriteAllText((Join-Path (Split-Path -Parent $EA_LOG_PATH) 'trend-latest.txt'), $text, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    try { EA-WriteUtf8NoBom -Path (Join-Path (Split-Path -Parent $EA_LOG_PATH) 'trend-latest.txt') -Text $text } catch { }
     return $text
 }
 
@@ -238,7 +251,7 @@ function EA-NetworkCheckup {
     $lines += '说明：全部为只读检查。本工具不代理、不绕网、不改 DNS/路由；加速需你手动开启。'
     $text = ($lines -join "`n")
     $audit = Join-Path (Split-Path -Parent $EA_LOG_PATH) 'checkup-latest.txt'
-    try { [System.IO.File]::WriteAllText($audit, $text, (New-Object System.Text.UTF8Encoding($false))) } catch { }
+    try { EA-WriteUtf8NoBom -Path $audit -Text $text } catch { }
     EA-WriteAudit -Action 'NETWORK_CHECKUP' -Detail ("issues=$issues") | Out-Null
     return $text
 }
@@ -280,8 +293,8 @@ function EA-AddCustomTarget {
     if (@($list | Where-Object { $_.host -eq $HostName }).Count -gt 0) { throw "目标 $HostName 已存在。" }
     $new = [pscustomobject]@{ name = $Name; host = $HostName; port = $Port; owned = $false; public = $true; group = $Group; custom = $true }
     $cfg.targets = @($list) + @($new)
-    $json = $cfg | ConvertTo-Json -Depth 6
-    [System.IO.File]::WriteAllText($EA_NETWORK_CONFIG, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $EA_NETWORK_CONFIG -Text ($cfg | ConvertTo-Json -Depth 6)
+    EA-InvalidateNetworkCfg
     EA-WriteAudit -Action 'ADD_TARGET' -Detail ("$Name|$HostName|$Port|$Group") | Out-Null
     return "已加入只读诊断清单：$Name (${HostName}:$Port)。"
 }
@@ -293,8 +306,8 @@ function EA-RemoveCustomTarget {
     $t = @($list | Where-Object { $_.host -eq $HostName -and $_.custom -eq $true }) | Select-Object -First 1
     if (-not $t) { throw "未找到可删除的自定义目标 $HostName（内置目标禁止删除）。" }
     $cfg.targets = @($list | Where-Object { $_.host -ne $HostName })
-    $json = $cfg | ConvertTo-Json -Depth 6
-    [System.IO.File]::WriteAllText($EA_NETWORK_CONFIG, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $EA_NETWORK_CONFIG -Text ($cfg | ConvertTo-Json -Depth 6)
+    EA-InvalidateNetworkCfg
     EA-WriteAudit -Action 'REMOVE_TARGET' -Detail $HostName | Out-Null
     return "已移除自定义目标：$HostName。"
 }
@@ -314,14 +327,12 @@ function EA-SetAlertSettings {
     if ($AlertLatencyMs -lt 10 -or $AlertLatencyMs -gt 10000) { throw '延迟阈值需在 10-10000 ms。' }
     if ($AlertLossPct -lt 0 -or $AlertLossPct -gt 100) { throw '丢包阈值需在 0-100%。' }
     $o = EA-ReadJson -Path $EA_SETTINGS_CONFIG -Default ([pscustomobject]@{})
-    if (-not $o -or -not $o.PSObject.Properties['autoAccelerateOnLaunch']) { }
     $ordered = [ordered]@{}
     $ordered['autoAccelerateOnLaunch'] = if ($o -and $o.PSObject.Properties['autoAccelerateOnLaunch']) { [bool]$o.autoAccelerateOnLaunch } else { $false }
     $ordered['runAtStartup'] = if ($o -and $o.PSObject.Properties['runAtStartup']) { [bool]$o.runAtStartup } else { $false }
     $ordered['alertLatencyMs'] = $AlertLatencyMs
     $ordered['alertLossPct'] = $AlertLossPct
-    $json = $ordered | ConvertTo-Json -Depth 3
-    [System.IO.File]::WriteAllText($EA_SETTINGS_CONFIG, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $EA_SETTINGS_CONFIG -Text ($ordered | ConvertTo-Json -Depth 3)
     EA-WriteAudit -Action 'SET_ALERTS' -Detail ("latency=$AlertLatencyMs; loss=$AlertLossPct") | Out-Null
     return ("告警阈值已保存：延迟 > {0} ms 或 丢包 > {1}% 触发提示。" -f $AlertLatencyMs, $AlertLossPct)
 }
@@ -368,10 +379,9 @@ function EA-ScoreFromSamples {
     if (-not $Samples -or $Samples.Count -eq 0) {
         return [pscustomobject]@{ Target=$Target; Score=0; Grade='D'; AvgMs=-1; JitterMs=-1; LossPct=100; Samples=0; IntervalMs=$IntervalMs; Method='本地 ICMP 只读'; Advice='全部丢包，主机不可达；仅诊断，不做转发' }
     }
-    $avg = [math]::Round((($Samples | Measure-Object -Average).Average), 1)
-    $jitter = 0
-    for ($i = 1; $i -lt $Samples.Count; $i++) { $jitter += [math]::Abs($Samples[$i] - $Samples[$i - 1]) }
-    if ($Samples.Count -gt 1) { $jitter = [math]::Round($jitter / ($Samples.Count - 1), 1) }
+    $stScore = EA-SampleStats -Samples $Samples
+    $avg = $stScore.Avg
+    $jitter = $stScore.Jitter
     $lost = [math]::Max(0, $Total - $Samples.Count)
     $lossPct = [math]::Round(($lost / $Total) * 100, 1)
     $sLat = EA-ScoreLatency -Ms $avg
