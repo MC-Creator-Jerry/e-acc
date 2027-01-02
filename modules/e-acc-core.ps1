@@ -29,6 +29,21 @@ function EA-ReadJson {
     return ($raw | ConvertFrom-Json)
 }
 
+# ---------- 落盘与缓存统一入口（v1.9.3 代码优化） ----------
+$script:EA_Utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+function EA-WriteUtf8NoBom {
+    # 全项目 UTF-8 无 BOM 写文件统一走这里，替代散落各处的重复 New-Object UTF8Encoding
+    param([string]$Path, [string]$Text)
+    [System.IO.File]::WriteAllText($Path, $Text, $script:EA_Utf8NoBom)
+}
+
+# 网络配置 3 秒缓存：一次诊断链路里 EA-GetNetworkCfg 会被调用数十次，避免反复读盘；
+# 所有写配置的函数改完立即调用 EA-InvalidateNetworkCfg，保证读写一致。
+$script:EA_NetCfgCache = $null
+function EA-InvalidateNetworkCfg {
+    $script:EA_NetCfgCache = $null
+}
+
 
 # ---------- 本地设置 / 开机自启 ----------
 function EA-GetSettings {
@@ -43,8 +58,7 @@ function EA-GetSettings {
 function EA-SaveSettings {
     param([bool]$AutoAccelerateOnLaunch, [bool]$RunAtStartup)
     $obj = [ordered]@{ autoAccelerateOnLaunch = $AutoAccelerateOnLaunch; runAtStartup = $RunAtStartup }
-    $json = $obj | ConvertTo-Json -Depth 3
-    [System.IO.File]::WriteAllText($EA_SETTINGS_CONFIG, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $EA_SETTINGS_CONFIG -Text ($obj | ConvertTo-Json -Depth 3)
     EA-WriteAudit -Action 'SAVE_SETTINGS' -Detail ("autoAccelerateOnLaunch=$AutoAccelerateOnLaunch; runAtStartup=$RunAtStartup")
     return '设置已保存。'
 }
@@ -179,7 +193,40 @@ function EA-TunnelStatus {
 
 # ---------- 链路优化 ----------
 function EA-GetNetworkCfg {
-    return (EA-ReadJson -Path $EA_NETWORK_CONFIG -Default ([pscustomobject]@{ targets = @(); dnsServers = @() }))
+    # 3 秒缓存：一次诊断链路里本函数会被调用数十次；写配置路径统一调用 EA-InvalidateNetworkCfg
+    $c = $script:EA_NetCfgCache
+    if ($c -and ((Get-Date) - $c.At).TotalMilliseconds -lt 3000) { return $c.Cfg }
+    $cfg = EA-ReadJson -Path $EA_NETWORK_CONFIG -Default ([pscustomobject]@{ targets = @(); dnsServers = @() })
+    $script:EA_NetCfgCache = @{ At = (Get-Date); Cfg = $cfg }
+    return $cfg
+}
+
+function EA-SampleStats {
+    # 单次遍历算 N/avg/min/max/jitter，替代多处「3 连 Measure-Object 管道 + 独立抖动循环」。
+    # 返回未取整的 double，由调用方按各自口径取整；空样本安全返回 N=0 / 全 -1。
+    param([array]$Samples)
+    $s = @($Samples)
+    $n = $s.Count
+    if ($n -eq 0) { return [pscustomobject]@{ N = 0; Avg = -1.0; Min = -1.0; Max = -1.0; Jitter = 0.0 } }
+    $sum = 0.0; $min = [double]::MaxValue; $max = [double]::MinValue
+    foreach ($v in $s) {
+        $d = [double]$v
+        $sum += $d
+        if ($d -lt $min) { $min = $d }
+        if ($d -gt $max) { $max = $d }
+    }
+    $jit = 0.0
+    if ($n -gt 1) {
+        for ($i = 1; $i -lt $n; $i++) { $jit += [math]::Abs(([double]$s[$i]) - ([double]$s[$i - 1])) }
+        $jit = $jit / ($n - 1)
+    }
+    return [pscustomobject]@{
+        N = $n
+        Avg = [math]::Round($sum / $n, 1)
+        Min = [math]::Round($min, 1)
+        Max = [math]::Round($max, 1)
+        Jitter = [math]::Round($jit, 1)
+    }
 }
 
 function EA-OwnedTargets {
@@ -209,9 +256,8 @@ function EA-TestLatency {
         try { $r = $ping.Send($Target, 1500); if ($r.Status -eq 'Success') { $samples += [long]$r.RoundtripTime } } catch { }
     }
     if ($samples.Count -eq 0) { return ("{0}: 无响应" -f $Target) }
-    $avg = [math]::Round((($samples | Measure-Object -Average).Average), 1)
-    $min = ($samples | Measure-Object -Minimum).Minimum
-    $max = ($samples | Measure-Object -Maximum).Maximum
+    $stLat = EA-SampleStats -Samples $samples
+    $avg = $stLat.Avg; $min = $stLat.Min; $max = $stLat.Max
     return ("{0}: 平均 {1} ms，最小 {2} ms，最大 {3} ms（{4}/{5} 通）" -f $Target, $avg, $min, $max, $samples.Count, $Count)
 }
 
@@ -377,7 +423,7 @@ function EA-ApplyTcp {
     try {
         $snap = Join-Path $script:Root ('logs\tcp-snapshot-' + (Get-Date -Format 'yyyyMMdd-HHmmss') + '.txt')
         $before = EA-RunNetshCapture -NetshArgs @('interface','tcp','show','global')
-        [System.IO.File]::WriteAllText($snap, $before, (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteUtf8NoBom -Path $snap -Text $before
         EA-WriteAudit -Action 'TCP_SNAPSHOT' -Detail $snap
     } catch { }
     $a = EA-RunNetshCapture -NetshArgs @('interface','tcp','set','global',('autotuninglevel=' + $auto))
@@ -418,7 +464,7 @@ function EA-WriteAccelStatus {
     $path = EA-GetAccelStatePath
     $dir = Split-Path -Parent $path
     if (-not (Test-Path -LiteralPath $dir)) { New-Item -ItemType Directory -Path $dir -Force | Out-Null }
-    [System.IO.File]::WriteAllText($path, ($state | ConvertTo-Json -Compress), (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $path -Text ($state | ConvertTo-Json -Compress)
     return $state
 }
 
@@ -650,7 +696,7 @@ function EA-DetectNetworkWall {
     $proxyOn = $false
     $proxyInfo = '未启用'
     try {
-        $ps = Get-ItemProperty -Path 'HKCU://Software//Microsoft//Windows//CurrentVersion//Internet Settings' -ErrorAction SilentlyContinue
+        $ps = Get-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Internet Settings' -ErrorAction SilentlyContinue
         if ($ps -and $ps.ProxyEnable -eq 1 -and $ps.ProxyServer) {
             $proxyOn = $true
             $proxyInfo = '已启用 (' + [string]$ps.ProxyServer + ')'
@@ -787,8 +833,8 @@ function EA-AddDomainsToTargets {
         $added++
     }
     $cfg.targets = $targets
-    $json = $cfg | ConvertTo-Json -Depth 6
-    [System.IO.File]::WriteAllText($cfgPath, $json, (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $cfgPath -Text ($cfg | ConvertTo-Json -Depth 6)
+    EA-InvalidateNetworkCfg
     if (Get-Command EA-WriteAudit -ErrorAction SilentlyContinue) {
         EA-WriteAudit -Action 'ADD_TARGETS' -Detail ("added=$added")
     }
@@ -858,14 +904,14 @@ function EA-PingStats {
         if ($i -lt $Count - 1) { Start-Sleep -Milliseconds $IntervalMs }
     }
     if ($samples.Count -eq 0) { return ("{0}: {1}/{2} 全部丢包，主机不可达" -f $Target, $lost, $Count) }
-    $avg = [math]::Round((($samples | Measure-Object -Average).Average), 2)
-    $min = ($samples | Measure-Object -Minimum).Minimum
-    $max = ($samples | Measure-Object -Maximum).Maximum
+    $stPs = EA-SampleStats -Samples $samples
+    $avg = [math]::Round($stPs.Avg, 2)
+    $min = $stPs.Min
+    $max = $stPs.Max
     $dev = 0
     if ($samples.Count -gt 1) {
-        $mean = ($samples | Measure-Object -Average).Average
         $sq = 0
-        foreach ($v in $samples) { $sq += [math]::Pow(($v - $mean), 2) }
+        foreach ($v in $samples) { $sq += [math]::Pow(($v - $stPs.Avg), 2) }
         $dev = [math]::Round([math]::Sqrt($sq / $samples.Count), 2)
     }
     $jitter = 0
@@ -963,11 +1009,11 @@ function EA-ExportReport {
 <h2>审计日志</h2><pre>$([System.Net.WebUtility]::HtmlEncode($auditText))</pre>
 </body></html>
 "@
-        [System.IO.File]::WriteAllText($path, $html, (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteUtf8NoBom -Path $path -Text $html
     } else {
         $path = Join-Path $OutDir ("e-acc-report-$stamp.txt")
         $txt = @("e-acc 诊断报告 $stamp", '', '=== 诊断日志 ===', $diagText, '', '=== 审计日志 ===', $auditText)
-        [System.IO.File]::WriteAllText($path, ($txt -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+        EA-WriteUtf8NoBom -Path $path -Text ($txt -join "`n")
     }
     EA-WriteAudit -Action 'EXPORT_REPORT' -Detail ([string]$path)
     return ("报告已导出：$path")
@@ -1032,7 +1078,7 @@ function EA-BuildDiagBundle {
     $lines += ''
     $lines += '----- TCP 全局参数（只读） -----'
     try { $lines += (EA-RunNetshCapture -NetshArgs @('interface','tcp','show','global')) } catch { }
-    [System.IO.File]::WriteAllText($path, ($lines -join "`n"), (New-Object System.Text.UTF8Encoding($false)))
+    EA-WriteUtf8NoBom -Path $path -Text ($lines -join "`n")
     EA-WriteAudit -Action 'BUILD_DIAG_BUNDLE' -Detail $path
     return ("诊断包已生成（脱敏）：$path")
 }
